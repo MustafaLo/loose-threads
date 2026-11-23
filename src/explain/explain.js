@@ -1,19 +1,22 @@
+import * as sound from "../sound/sounds.js"
 import { approach, clamp, easeInOutCubic, easeOutCubic } from "../motion.js"
-import { wordSpans } from "../thoughts.js"
+import { dotProduct, lineReveal, wordSpans } from "../thoughts.js"
 import { FILLER } from "./word-space.js"
 
 const DIMS = 384
 
 /**
- * Calibrated on the sample board's real, centered word vectors: across all 2,318 cross-thought word pairs the median is −0.06,
- * the 97th percentile about 0.12 and the 99th about 0.19; related pairs land at 0.2–0.3 (ball × ping 0.30), unrelated ones below 0.
- * A link needs about the top 3%; only the top 1% or so chains into a shared theme, so weak links cannot bridge unrelated words.
+ * Calibrated on a 41-thought test board with reference centering (see meaning/center.js): across 23,362 word pairs
+ * the median is −0.01, the 95th percentile 0.19 and the 99th 0.33. Real links land at 0.3–0.7
+ * (runs × running 0.67, ran × marathon 0.57, lisbon × europe 0.41, ball × ping 0.37), while unrelated pairs top out
+ * around 0.22 (plants × deploy). A link needs 0.25; only links of 0.33 and up chain into a shared theme.
  */
-const THRESHOLD = 0.12
-const THEME_MIN = 0.2
+const THRESHOLD = 0.25
+const THEME_MIN = 0.33
 /** The score that fills a cell with full color. */
-const HEAT_FULL = 0.35
+const HEAT_FULL = 0.5
 const MAX_STRIPS = 12
+/** Words per thought on the grid: the ones closest to the thought's own average word, so long thoughts keep their core. */
 const MAX_WORDS = 7
 const FULL_CELL = 32
 const GROUP_GAP = 8
@@ -25,7 +28,7 @@ const GROUP_GAP = 8
  * The grid then stays open, with hover readouts, until it is clicked out.
  * Word vectors come from `wordVectorOf`: the model's, centered on the board (see word-space.js), or rigged ones for testing.
  */
-export function createExplainer({ camera, view, onKeyWords }) {
+export function createExplainer({ camera, view, onKeyWords, onClose }) {
   let run
 
   return {
@@ -95,16 +98,29 @@ export function createExplainer({ camera, view, onKeyWords }) {
     return Boolean(f && x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h)
   }
 
+  /** Shimmering ticks while the grid computes, then a plucked note per link as it is picked, stepping up the scale. */
+  function playSounds(before, after) {
+    const { timeline, picks } = run.board
+    const x = view.width * 0.75
+    if (after >= timeline.strips && after < timeline.pick) sound.embedTick(x)
+    for (const [i, pick] of picks.entries()) if (before < pick.at && after >= pick.at) sound.linkPick(x, i)
+  }
+
   function update(dt) {
     if (!run) return
+    const before = run.t
     run.t += dt
+    if (!run.closingAt && dt < 0.25) playSounds(before, run.t)
     const target = run.closingAt ? 0 : 1
     run.focus += (target - run.focus) * approach(target ? 5 : 4, dt)
     if (!run.hasLanded && run.t >= run.board.timeline.hold) {
       run.hasLanded = true
       onKeyWords(keyWordsOf(run.board).map((k) => ({ ...k, colorKey: run.colorKey })))
     }
-    if (run.closingAt && run.t - run.closingAt > 0.9) run = undefined
+    if (run.closingAt && run.t - run.closingAt > 0.9) {
+      run = undefined
+      onClose?.()
+    }
   }
 
   /** Puts the selected cards in the left part of the window, leaving the right part for the grid. */
@@ -411,6 +427,7 @@ export function createExplainer({ camera, view, onKeyWords }) {
     for (const bt of board.thoughts) {
       const isRow = bt.index < board.thoughts.length - 1
       for (const [k, w] of bt.words.entries()) {
+        if (lineReveal(bt.thought, w.span.line) <= 0) continue
         const from = wordScreen(bt.thought, w.span)
         const to = isRow ? { x: layout.gridX - 12 - 6 * w.word.length, y: layout.rowStart[bt.index] + k * layout.cell + layout.cell / 2 } : { x: layout.colStart[bt.index] + k * layout.cell + layout.cell / 2, y: layout.gridY - 6 }
         ctx.moveTo(from.x, from.y)
@@ -420,7 +437,7 @@ export function createExplainer({ camera, view, onKeyWords }) {
     ctx.stroke()
   }
 
-  /** Underlines picked words on the cards, from when they are picked until their thread takes over. */
+  /** Underlines picked words on the cards, from when they are picked until their thread takes over. Words on lines a collapsed card hides are skipped. */
   function drawPickedWords(ctx) {
     const { board, t } = run
     for (const pick of board.picks) {
@@ -430,9 +447,11 @@ export function createExplainer({ camera, view, onKeyWords }) {
         [board.thoughts[pick.cell.block.i], pick.cell.spanA],
         [board.thoughts[pick.cell.block.j], pick.cell.spanB],
       ]) {
+        const reveal = lineReveal(bt.thought, span.line)
+        if (reveal <= 0) continue
         const at = wordScreen(bt.thought, span)
         const w = span.w * camera.scale
-        ctx.globalAlpha = p
+        ctx.globalAlpha = p * reveal
         ctx.fillStyle = run.color
         ctx.fillRect(at.x - (w / 2) * p, at.y + 8 * camera.scale, w * p, 1.5)
       }
@@ -561,15 +580,7 @@ export function createExplainer({ camera, view, onKeyWords }) {
 function boardFor(selected, wordVectorOf) {
   const thoughts = selected.map((thought, index) => {
     const spans = wordSpans(thought)
-    const seen = new Set()
-    const words = []
-    for (const [k, span] of spans.entries()) {
-      if (FILLER.has(span.word) || span.word.length < 2 || seen.has(span.word) || words.length >= MAX_WORDS) continue
-      const vector = wordVectorOf(thought, span, k)
-      if (!vector) continue
-      seen.add(span.word)
-      words.push({ word: span.word, span, vector })
-    }
+    const words = centralWords(thought, spans, wordVectorOf)
     const kept = new Set(words.map((w) => w.span))
     return { thought, words, fillers: spans.filter((s) => !kept.has(s)) }
   })
@@ -625,6 +636,31 @@ function boardFor(selected, wordVectorOf) {
   const rowCount = thoughts.slice(0, -1).reduce((s, bt) => s + bt.words.length, 0)
   const colCount = thoughts.slice(1).reduce((s, bt) => s + bt.words.length, 0)
   return { thoughts, blocks, cells, strips, picks, themes, timeline, rowCount, colCount }
+}
+
+/**
+ * The thought's meaningful words (no fillers, once each, with a vector), keeping the MAX_WORDS most central:
+ * highest dot product with the mean of those words' vectors. They come back in reading order.
+ */
+function centralWords(thought, spans, wordVectorOf) {
+  const seen = new Set()
+  const candidates = []
+  for (const [k, span] of spans.entries()) {
+    if (FILLER.has(span.word) || span.word.length < 2 || seen.has(span.word)) continue
+    const vector = wordVectorOf(thought, span, k)
+    if (!vector) continue
+    seen.add(span.word)
+    candidates.push({ word: span.word, span, vector, order: k })
+  }
+  if (candidates.length <= MAX_WORDS) return candidates.map(({ word, span, vector }) => ({ word, span, vector }))
+  const mean = new Float64Array(candidates[0].vector.length)
+  for (const { vector } of candidates) for (let d = 0; d < mean.length; d++) mean[d] += vector[d] / candidates.length
+  return candidates
+    .map((w) => ({ ...w, score: dotProduct(w.vector, mean) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_WORDS)
+    .sort((a, b) => a.order - b.order)
+    .map(({ word, span, vector }) => ({ word, span, vector }))
 }
 
 /** One word per thought: the word in its strongest link. Thoughts without a link get none. */

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Soundboard</title>
+    <style>
+      body {
+        margin: 24px;
+        background: #000;
+        color: #ddd;
+        font: 12px/1.6 ui-monospace, monospace;
+      }
+      h1 {
+        font-size: 13px;
+      }
+      .grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 16px 0;
+      }
+      button {
+        background: #111;
+        color: #ddd;
+        border: 1px solid #333;
+        padding: 8px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: #666;
+      }
+      label {
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Thought Drifts soundboard</h1>
+    <p>Each button plays its sound panned from where you click. Repeat buttons fire the frequent sounds 40 times a second for 1.5 s, to hear the throttle.</p>
+    <label><input type="checkbox" id="mute" /> Muted</label>
+    <div class="grid" id="grid"></div>
+
+    <script type="module">
+      import * as sounds from "../src/sound/sounds.js"
+
+      const grid = document.getElementById("grid")
+      const mute = document.getElementById("mute")
+      let linkIndex = 0
+
+      const single = {
+        addClick: (x) => sounds.addClick(x),
+        select: (x) => sounds.select(x),
+        lineOpen: (x) => sounds.lineOpen(x),
+        post: (x) => sounds.post(x),
+        orbitTick: (x) => sounds.orbitTick(x),
+        absorb: (x) => sounds.absorb(x),
+        embedTick: (x) => sounds.embedTick(x),
+        linkPick: (x) => sounds.linkPick(x, linkIndex++),
+        "linkPick reset": () => (linkIndex = 0),
+        rename: (x) => sounds.rename(x),
+        "orbitTick x40/s": (x) => burst(() => sounds.orbitTick(x)),
+        "embedTick x40/s": (x) => burst(() => sounds.embedTick(x)),
+      }
+
+      for (const [name, run] of Object.entries(single)) {
+        const button = document.createElement("button")
+        button.textContent = name
+        button.addEventListener("click", (event) => run(event.clientX))
+        grid.append(button)
+      }
+
+      function burst(run) {
+        const timer = setInterval(run, 25)
+        setTimeout(() => clearInterval(timer), 1500)
+      }
+
+      mute.checked = sounds.isMuted()
+      mute.addEventListener("change", () => sounds.setMuted(mute.checked))
+    </script>
+  </body>
+</html>

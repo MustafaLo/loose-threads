@@ -20,10 +20,12 @@ export function createClusterTracker(measureLabel, suggestName) {
   let nextId = 1
   let nextSeed = 101
 
-  return { clusters, apply, prune }
+  return { clusters, apply, prune, nameFromModel }
 
   /** `labels[i]` belongs to `thoughts[i]`. Sets each thought's `cluster` and updates `clusters` in place. */
-  function apply(thoughts, labels, now) {
+  function apply(thoughts, labels, time) {
+    /** `dyingAt` and `bornAt` of 0 mean "not set", so a pass in the very first instant still needs a nonzero stamp. */
+    const now = Math.max(time, 0.001)
     const groups = new Map()
     for (const [i, label] of labels.entries()) {
       if (label < 0) continue
@@ -55,7 +57,7 @@ export function createClusterTracker(measureLabel, suggestName) {
       const cluster = matched.get(label) ?? born(now)
       const changed = !sameSet(members, cluster.members)
       cluster.members = members
-      if (changed || !cluster.name) rename(cluster, thoughts)
+      if ((changed || !cluster.name) && !cluster.llmName) rename(cluster, thoughts)
       for (const id of members) byThought.set(id, cluster.id)
     }
     for (const t of thoughts) t.cluster = byThought.get(t.id) ?? null
@@ -110,14 +112,26 @@ export function createClusterTracker(measureLabel, suggestName) {
     if (!cluster.name) setName(cluster, "…")
     const askedFor = cluster.members
     suggestName(ranked.slice(0, MAX_CANDIDATES), members.map((t) => t.vector)).then((word) => {
-      if (cluster.members === askedFor) setName(cluster, word)
+      if (cluster.members === askedFor && !cluster.llmName) setName(cluster, word)
     })
   }
 
+  /** The LLM's name replaces the stand-in for good; later stand-in renames leave it alone. */
+  function nameFromModel(cluster, name) {
+    cluster.llmName = name
+    setName(cluster, name)
+  }
+
+  /** Keeps the old name around briefly so the label can crossfade (see drawLabels in render.js). */
   function setName(cluster, name) {
+    if (name === cluster.name) return
+    cluster.previousName = cluster.name && cluster.name !== "…" ? cluster.name : ""
+    cluster.previousWidth = cluster.labelWidth
+    cluster.renamedAt = performance.now()
     cluster.name = name
     cluster.labelWidth = measureLabel(name)
   }
+
 }
 
 function jaccard(a, b) {

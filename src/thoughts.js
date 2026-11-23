@@ -1,6 +1,9 @@
-import { approach, mulberry32 } from "./motion.js"
+import { approach, clamp, mulberry32 } from "./motion.js"
 
-export const CARD = { fontSize: 12, line: 18, padX: 12, padY: 10, maxTextWidth: 208, radius: 5, gap: 18 }
+/** `maxLines` is how many lines a collapsed card shows; a longer card adds a `footer` strip for its "+N lines" note and expand icon. */
+export const CARD = { fontSize: 12, line: 18, padX: 12, padY: 10, maxTextWidth: 208, radius: 5, gap: 18, maxLines: 3, footer: 10 }
+/** The expand icon in a long card's bottom-right corner: drawn `size` wide, centered `inset` from the right edge and `lift` up from the bottom. */
+export const EXPAND_ICON = { size: 8, inset: 11, lift: 10, hit: 8 }
 
 /**
  * Screen-space feel of the pond: how far the cursor reaches, how much its motion drags items, how stiff the water is.
@@ -8,6 +11,13 @@ export const CARD = { fontSize: 12, line: 18, padX: 12, padY: 10, maxTextWidth: 
  */
 const POND = { radius: 130, drag: 0.32, push: 0.05, stiffness: 24, damping: 9.5, maxOffset: 12 }
 const DRIFT = { amplitude: 6, minPeriod: 12, maxPeriod: 21 }
+/**
+ * Drawn size only, never layout: a card grows a little under the cursor and dips while pressed, on a slightly
+ * springy spring so letting go has a small bounce.
+ */
+const SIZE = { hover: 1.04, pressed: 0.96, stiffness: 320, damping: 22 }
+/** Height while expanding or collapsing: a critically damped spring (damping 2·√stiffness), so it starts gently and settles without overshoot. */
+const GROW = { stiffness: 180, damping: 26.8, maxStep: 1 / 120 }
 const SEPARATION_RATE = 5
 /**
  * Force layout, in world units per second. Every similar pair pulls together, each cluster gathers toward its middle,
@@ -28,7 +38,7 @@ export function createThoughtFactory(charWidth) {
     const lines = wrap(text, maxChars)
     const longest = Math.max(...lines.map((line) => line.length))
     const w = Math.ceil(longest * charWidth + CARD.padX * 2)
-    const h = lines.length * CARD.line + CARD.padY * 2 - (CARD.line - CARD.fontSize)
+    const h = heightFor(lines.length, Math.min(lines.length, CARD.maxLines))
     const period = () => DRIFT.minPeriod + rand() * (DRIFT.maxPeriod - DRIFT.minPeriod)
     return {
       id: id ?? nextId++,
@@ -36,6 +46,8 @@ export function createThoughtFactory(charWidth) {
       lines,
       w,
       h,
+      hVel: 0,
+      isExpanded: false,
       charWidth,
       cluster,
       homeX: x,
@@ -68,6 +80,9 @@ export function createThoughtFactory(charWidth) {
       flowY: 0,
       born,
       appear: 0,
+      size: 1,
+      sizeVel: 0,
+      isPressed: false,
       hover: 0,
       select: 0,
       isSelected: false,
@@ -85,7 +100,10 @@ export function wordBox(thought, word) {
     const width = needle.length * thought.charWidth
     return {
       x: -thought.w / 2 + CARD.padX + column * thought.charWidth + width / 2,
-      y: lineCenterY(thought, i),
+      get y() {
+        return lineCenterY(thought, i)
+      },
+      line: i,
       w: width,
       h: CARD.fontSize + 2,
     }
@@ -94,7 +112,8 @@ export function wordBox(thought, word) {
 
 /**
  * Every word on the card with where it sits, relative to the card center. Cached per thought.
- * `word` is the bare lowercase form ("today," → "today"); `x` is the center of the word's letters.
+ * `word` is the bare lowercase form ("today," → "today"); `x` is the center of the word's letters; `line` is its line index.
+ * `y` is read live, because the card's center moves while its height animates.
  */
 export function wordSpans(thought) {
   if (thought.spans) return thought.spans
@@ -110,7 +129,10 @@ export function wordSpans(thought) {
           raw,
           word: letters[0].toLowerCase().replace(/[’']/g, "'"),
           x: -thought.w / 2 + CARD.padX + start * thought.charWidth + w / 2,
-          y: lineCenterY(thought, i),
+          get y() {
+            return lineCenterY(thought, i)
+          },
+          line: i,
           w,
           h: CARD.fontSize + 2,
         })
@@ -122,12 +144,132 @@ export function wordSpans(thought) {
   return spans
 }
 
+/**
+ * Where the character at `index` of the thought's text sits on the card: its left edge and line middle, relative to the card center.
+ * Wrapping only adds or drops spaces, so the k-th non-space character of the text is the k-th non-space character of the lines.
+ */
+export function charPosition(thought, index) {
+  if (!thought.charMap) {
+    const map = []
+    for (const [i, line] of thought.lines.entries())
+      for (let c = 0; c < line.length; c++)
+        if (line[c] !== " ")
+          map.push({
+            x: -thought.w / 2 + CARD.padX + c * thought.charWidth,
+            get y() {
+              return lineCenterY(thought, i)
+            },
+            line: i,
+          })
+    const before = new Int32Array(thought.text.length + 1)
+    for (let i = 0; i < thought.text.length; i++) before[i + 1] = before[i] + (/\s/.test(thought.text[i]) ? 0 : 1)
+    thought.charMap = { map, before }
+  }
+  const { map, before } = thought.charMap
+  return map[Math.min(map.length - 1, before[Math.min(index, before.length - 1)])]
+}
+
 export function lineCenterY(thought, index) {
-  return -thought.h / 2 + CARD.padY - (CARD.line - CARD.fontSize) / 2 + CARD.line * (index + 0.5)
+  return -thought.h / 2 + lineTop(index)
+}
+
+/** Middle of line `index`, measured down from the card's top edge; it never moves while the height animates. */
+export function lineTop(index) {
+  return CARD.padY - (CARD.line - CARD.fontSize) / 2 + CARD.line * (index + 0.5)
+}
+
+/** True when the thought has more lines than a collapsed card shows. */
+export function isTruncated(thought) {
+  return thought.lines.length > CARD.maxLines
+}
+
+/** Opens or closes a long card. Only the target changes; `stepThoughts` springs the height there and neighbors make room. */
+export function setExpanded(thought, isExpanded) {
+  thought.isExpanded = Boolean(isExpanded) && isTruncated(thought)
+}
+
+/** The height the card is heading to, and its two resting heights. */
+export function targetHeight(thought) {
+  return thought.isExpanded ? expandedHeight(thought) : collapsedHeight(thought)
+}
+
+export function collapsedHeight(thought) {
+  return heightFor(thought.lines.length, Math.min(thought.lines.length, CARD.maxLines))
+}
+
+export function expandedHeight(thought) {
+  return heightFor(thought.lines.length, thought.lines.length)
+}
+
+/** How open a long card is right now, 0 collapsed to 1 expanded, read from its animating height. Short cards are always 1. */
+export function openness(thought) {
+  if (!isTruncated(thought)) return 1
+  const low = collapsedHeight(thought)
+  return clamp((thought.h - low) / (expandedHeight(thought) - low), 0, 1)
+}
+
+/**
+ * How much of line `index` shows at the card's current height, 0 to 1. A line fades in as the growing card uncovers
+ * its letters and fades out as it is covered, so lines never pop. Short cards show every line fully.
+ */
+export function lineReveal(thought, index) {
+  if (!isTruncated(thought)) return 1
+  const bottom = thought.h - CARD.footer - CARD.padY + 2
+  return clamp((bottom - (lineTop(index) - CARD.fontSize / 2)) / CARD.fontSize, 0, 1)
+}
+
+/** How many lines are at least half shown; words on later lines are hidden. */
+export function visibleLineCount(thought) {
+  let count = 0
+  while (count < thought.lines.length && lineReveal(thought, count) >= 0.5) count++
+  return count
+}
+
+/** Middle of the expand icon relative to the card center, or undefined for a short card. */
+export function expandIconCenter(thought) {
+  if (!isTruncated(thought)) return
+  return { x: thought.w / 2 - EXPAND_ICON.inset, y: thought.h / 2 - EXPAND_ICON.lift }
+}
+
+/** Whether a world point hits the expand icon, with a generous square around it so it is easy to click. */
+export function expandIconAt(thought, wx, wy) {
+  const at = expandIconCenter(thought)
+  if (!at) return false
+  const size = thought.size || 1
+  return Math.abs(wx - (thought.x + at.x * size)) <= EXPAND_ICON.hit && Math.abs(wy - (thought.y + at.y * size)) <= EXPAND_ICON.hit
+}
+
+function heightFor(lineCount, shownLines) {
+  return shownLines * CARD.line + CARD.padY * 2 - (CARD.line - CARD.fontSize) + (lineCount > CARD.maxLines ? CARD.footer : 0)
+}
+
+/**
+ * Springs each card's height toward its target. The top edge stays put (the center moves down by half the growth),
+ * so the line being read does not jump; a dragged card grows about its middle instead, since the pointer holds it.
+ */
+function grow(thoughts, dt) {
+  for (const t of thoughts) {
+    const target = targetHeight(t)
+    if (t.h === target && t.hVel === 0) continue
+    const before = t.h
+    let left = dt
+    while (left > 0) {
+      const step = Math.min(GROW.maxStep, left)
+      t.hVel += (GROW.stiffness * (target - t.h) - GROW.damping * t.hVel) * step
+      t.h += t.hVel * step
+      left -= step
+    }
+    if (Math.abs(target - t.h) < 0.02 && Math.abs(t.hVel) < 0.5) {
+      t.h = target
+      t.hVel = 0
+    }
+    if (!t.isDragging) t.homeY += (t.h - before) / 2
+  }
 }
 
 export function stepThoughts(thoughts, pointer, camera, dt, time) {
   const s = camera.scale
+  grow(thoughts, dt)
   layout(thoughts, dt)
   separate(thoughts, dt)
 
@@ -160,6 +302,10 @@ export function stepThoughts(thoughts, pointer, camera, dt, time) {
       t.dispX *= POND.maxOffset / offset
       t.dispY *= POND.maxOffset / offset
     }
+
+    const sizeTarget = t.isPressed ? SIZE.pressed : t.isHovered && !t.isDragging ? SIZE.hover : 1
+    t.sizeVel += (SIZE.stiffness * (sizeTarget - t.size) - SIZE.damping * t.sizeVel) * dt
+    t.size += t.sizeVel * dt
 
     t.appear += (1 - t.appear) * appearK
     t.hover += ((t.isHovered ? 1 : 0) - t.hover) * hoverK

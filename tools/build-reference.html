@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Build Reference</title>
+    <style>
+      body {
+        margin: 24px;
+        background: #000;
+        color: #ddd;
+        font: 12px/1.6 ui-monospace, monospace;
+      }
+      textarea {
+        width: 100%;
+        height: 240px;
+        background: #111;
+        color: #ddd;
+        border: 1px solid #333;
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 style="font-size: 13px">Reference averages for centering</h1>
+    <p>
+      Builds <code>src/meaning/reference.js</code>: the average sentence vector and average word vector of a few hundred short, casual sentences,
+      computed with the same model and settings as the app. Run it with the dev server (<code>python3 serve.py</code>) at
+      <code>/tools/build-reference.html</code>, then save the output over <code>src/meaning/reference.js</code>.
+    </p>
+    <pre id="log"></pre>
+    <textarea id="out" readonly></textarea>
+    <script type="module">
+      /*
+       * Sources, mixed so that topics cancel out and what is left is "a typical short thought":
+       * - 300 persona lines from google/Synthetic-Persona-Chat (CC BY 4.0): short first-person facts ("I like rock climbing.")
+       * - 300 utterances from DailyDialog (roskoN/dailydialog; CC BY-NC-SA 4.0): everyday conversation
+       * - tools/reference-thoughts.txt, written for this project: notes, plans, feelings, and longer idea-style thoughts
+       * Dataset text is fetched at build time from the Hugging Face datasets server and never stored in the repo; only the averages are.
+       */
+      import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js"
+      import { normalize, wordVectors } from "../src/meaning/tokens.js"
+      import { FILLER } from "../src/explain/word-space.js"
+
+      const MODEL = "Xenova/bge-small-en-v1.5"
+      const ROWS = "https://datasets-server.huggingface.co/rows"
+      const log = (line) => (document.querySelector("#log").textContent += line + "\n")
+      env.allowLocalModels = false
+
+      const persona = sample(await personaLines(), 300, 7)
+      const daily = sample(await dailyLines(), 300, 11)
+      const own = (await (await fetch("./reference-thoughts.txt", { cache: "no-store" })).text()).split("\n").map((l) => l.trim()).filter(Boolean)
+      log(`sentences: ${persona.length} persona, ${daily.length} daily dialog, ${own.length} own`)
+
+      const extract = await pipeline("feature-extraction", MODEL, { device: "wasm", dtype: "q8" })
+      const sources = { persona, daily, own }
+      const sums = {}
+      for (const [name, texts] of Object.entries(sources)) {
+        sums[name] = { sentence: new Float64Array(384), word: new Float64Array(384), sentences: 0, words: 0, halves: [new Float64Array(384), new Float64Array(384)] }
+        for (const [i, text] of texts.entries()) {
+          const output = await extract(text, { pooling: "none" })
+          const [, count, size] = output.dims
+          const tokenVector = (k) => output.data.subarray(k * size, (k + 1) * size)
+          const sentence = normalize(Float32Array.from(tokenVector(0)))
+          const { words } = wordVectors(text, extract.tokenizer.tokenize(text), tokenVector, count, size)
+          add(sums[name].sentence, sentence)
+          add(sums[name].halves[i % 2], sentence)
+          sums[name].sentences++
+          for (const { word, vector } of words) {
+            if (!vector || FILLER.has(word)) continue
+            add(sums[name].word, vector)
+            sums[name].words++
+          }
+          if (i % 100 === 99) log(`  ${name}: ${i + 1}/${texts.length}`)
+        }
+      }
+
+      const mean = (key, countKey) => {
+        const total = Object.values(sums).reduce((n, s) => n + s[countKey], 0)
+        const m = new Float64Array(384)
+        for (const s of Object.values(sums)) for (let k = 0; k < 384; k++) m[k] += s[key][k] / total
+        return m
+      }
+      const sentenceMean = mean("sentence", "sentences")
+      const wordMean = mean("word", "words")
+
+      for (const [name, s] of Object.entries(sums)) {
+        const own = s.sentence.map((x) => x / s.sentences)
+        log(`${name}: similarity to overall mean ${cosine(own, sentenceMean).toFixed(4)}; two halves agree ${cosine(s.halves[0], s.halves[1]).toFixed(4)}`)
+      }
+      const totalSentences = Object.values(sums).reduce((n, s) => n + s.sentences, 0)
+      const totalWords = Object.values(sums).reduce((n, s) => n + s.words, 0)
+      log(`done: ${totalSentences} sentences, ${totalWords} words`)
+
+      const round = (m) => `[${Array.from(m, (x) => +x.toFixed(6)).join(",")}]`
+      const module = `/**
+ * Average sentence vector and average word vector of ${totalSentences} short, casual sentences (${totalWords} words),
+ * from ${MODEL} (q8, WebAssembly), [CLS] for sentences and averaged word pieces for words, filler words left out.
+ * Built by tools/build-reference.html on ${new Date().toISOString().slice(0, 10)}; rebuild it if the model or its settings change.
+ * Subtracting these removes what every short English text shares, so similarity measures what a thought is about.
+ */
+export const REFERENCE = {
+  sentence: ${round(sentenceMean)},
+  word: ${round(wordMean)},
+}
+`
+      document.querySelector("#out").value = module
+      window.result = { module, log: document.querySelector("#log").textContent }
+
+      async function personaLines() {
+        const lines = new Set()
+        for (const offset of [0, 3000, 6000]) {
+          const { rows } = await (await fetch(`${ROWS}?dataset=google%2FSynthetic-Persona-Chat&config=default&split=train&offset=${offset}&length=100`)).json()
+          for (const { row } of rows) for (const key of ["user 1 personas", "user 2 personas"]) for (const line of row[key].split("\n")) keep(lines, line, 3, 25)
+        }
+        return [...lines].sort()
+      }
+
+      async function dailyLines() {
+        const lines = new Set()
+        for (const offset of [0, 4000, 8000]) {
+          const { rows } = await (await fetch(`${ROWS}?dataset=roskoN%2Fdailydialog&config=full&split=train&offset=${offset}&length=100`)).json()
+          for (const { row } of rows) for (const line of row.utterances) keep(lines, line, 4, 30)
+        }
+        return [...lines].sort()
+      }
+
+      /** DailyDialog spaces out punctuation ("Say , Jim"); this rejoins it. */
+      function keep(lines, raw, min, max) {
+        const line = raw.trim().replace(/\s+([,.!?;:'’])/g, "$1").replace(/\s+n't/g, "n't").replace(/\s+/g, " ")
+        const n = line.split(" ").length
+        if (n >= min && n <= max) lines.add(line)
+      }
+
+      function sample(items, n, seed) {
+        let a = seed >>> 0
+        const rand = () => {
+          a = (a + 0x6d2b79f5) >>> 0
+          let t = Math.imul(a ^ (a >>> 15), a | 1)
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+        }
+        const pool = [...items]
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1))
+          ;[pool[i], pool[j]] = [pool[j], pool[i]]
+        }
+        return pool.slice(0, n)
+      }
+
+      function add(sum, v) {
+        for (let k = 0; k < sum.length; k++) sum[k] += v[k]
+      }
+
+      function cosine(a, b) {
+        let ab = 0
+        let aa = 0
+        let bb = 0
+        for (let k = 0; k < a.length; k++) (ab += a[k] * b[k]), (aa += a[k] * a[k]), (bb += b[k] * b[k])
+        return ab / Math.sqrt(aa * bb)
+      }
+    </script>
+  </body>
+</html>

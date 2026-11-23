@@ -1,17 +1,26 @@
 import { createCamera } from "./camera.js"
+import { createEffects } from "./effects.js"
+import * as sound from "./sound/sounds.js"
 import { createExplainer } from "./explain/explain.js"
 import { fakeWordVector } from "./explain/fake-vectors.js"
 import { createWordSpace } from "./explain/word-space.js"
+import { centered, sentenceCenter } from "./meaning/center.js"
 import { createClusterTracker } from "./meaning/clusters.js"
 import { createMeaning } from "./meaning/meaning.js"
+import { createNamer } from "./meaning/namer.js"
 import { approach, easeOutCubic, mulberry32 } from "./motion.js"
 import { render } from "./render.js"
 import { SEED_THOUGHTS } from "./seed.js"
 import { clearBoard, loadBoard, saveBoard } from "./storage.js"
 import { THEMES } from "./themes.js"
-import { CARD, createThoughtFactory, dotProduct, setNeighbors, stepThoughts, unlinkNeighbors, wordSpans } from "./thoughts.js"
+import { CARD, createThoughtFactory, dotProduct, expandIconAt, isTruncated, setExpanded, setNeighbors, stepThoughts, unlinkNeighbors, wordSpans } from "./thoughts.js"
 
 const MAX_DT = 1 / 30
+/**
+ * The writing line: it opens as a `stub`, then springs to `width` (world px, the composer is scaled with the board).
+ * Damping below critical (2·√stiffness ≈ 46) gives the small overshoot. Placeholder letters rise `roll` px over `rollMs`.
+ */
+const COMPOSER = { placeholder: "what are you thinking?", stub: 14, width: 208, stiffness: 540, damping: 26, roll: 9, rollMs: 200 }
 const CLICK_SLOP = 4
 const HOVER_GRACE_MS = 400
 const OUTLINE_DRAW_SECONDS = 2.6
@@ -29,22 +38,29 @@ const composer = document.querySelector("#composer")
 const composerInput = document.querySelector("#composer-input")
 const stats = document.querySelector("#stats")
 const toast = document.querySelector("#toast")
-const themeButtons = [...document.querySelectorAll("[data-theme-pick]")]
+const helpDialog = document.querySelector("#help")
+const themeButton = document.querySelector("#theme")
+const embedPill = document.querySelector("#embed")
+const composerLine = document.querySelector("#composer-line")
+const composerGhost = document.querySelector("#composer-ghost")
 const algorithmButton = document.querySelector("#algorithm")
 const clearButton = document.querySelector("#clear")
 
 await Promise.all([document.fonts.load(`${CARD.fontSize}px "JetBrains Mono"`), document.fonts.load(`500 10px "JetBrains Mono"`)]).catch(() => {})
 
 ctx.font = `${CARD.fontSize}px "JetBrains Mono", monospace`
-const createThought = createThoughtFactory(ctx.measureText("M").width)
+const charWidth = ctx.measureText("M").width
+const createThought = createThoughtFactory(charWidth)
 
 const view = { width: 0, height: 0, dpr: 1 }
 const camera = createCamera()
 /** `x, y` trail the real cursor (`targetX, targetY`) slightly, and velocity comes from event timestamps, so the fields it drives never jump. */
 const pointer = { x: -9999, y: -9999, targetX: -9999, targetY: -9999, vx: 0, vy: 0, presence: 0, movedAt: 0, isInside: false }
 const gesture = { mode: "idle", startX: 0, startY: 0, lastX: 0, lastY: 0, card: undefined, samples: [] }
-let theme = THEMES[location.hash.slice(1)] ?? THEMES.signal
+const THEME_KEY = "thought-drifts:theme"
+let theme = initialTheme()
 let composerAnchor
+let composerLineState
 let time = 0
 /**
  * `drift.debug.isFrozen = true` stops the clock so `drift.advance(s)` can step through an animation exactly.
@@ -57,11 +73,22 @@ let waitingExplain
 const model = { stage: "loading", progress: 0 }
 const meaning = createMeaning({ onStatus: (status) => Object.assign(model, status), onEmbedded })
 const tracker = createClusterTracker(measureLabel, meaning.name)
-const explainer = createExplainer({ camera, view, onKeyWords: markKeyWords })
+const NAMING_KEYS = { key: "thought-drifts:cohere-key", isOn: "thought-drifts:llm-names" }
+const namer = createNamer({
+  settings: namingSettings,
+  notesOf,
+  onName: (cluster, name) => {
+    if (name !== cluster.name) sound.rename(camera.toScreenX(cluster.labelX))
+    tracker.nameFromModel(cluster, name)
+  },
+  onProblem: showToast,
+})
+const explainer = createExplainer({ camera, view, onKeyWords: markKeyWords, onClose: clearSelection })
+const effects = createEffects()
 const clusters = tracker.clusters
 const thoughts = []
 const threads = []
-let algorithm = "hdbscan"
+let algorithm = "agglomerative"
 let clusterTimer
 let saveTimer
 
@@ -95,8 +122,10 @@ function advance(seconds) {
     time += 1 / 60
     step(1 / 60)
   }
-  render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus })
+  render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus, effects })
   explainer.draw(ctx, theme, pointer)
+  placeComposer()
+  placeEmbedPill()
 }
 
 /** Scatters the first-visit thoughts so you can watch them find each other. */
@@ -163,18 +192,34 @@ function markKeyWords(keyWords) {
  * A thought comes back from the model with its sentence vector and one vector per word.
  * Restored thoughts already had their sentence vector saved; they come back only for their word vectors.
  */
-function onEmbedded(id, vector, words) {
+function onEmbedded(id, vector, words, tokens) {
   const thought = thoughts.find((t) => t.id === id)
   if (!thought) return
   const isNew = !thought.vector
   thought.vector = vector
   thought.wordVectors = words ?? null
+  if (isNew && tokens) effects.reading(thought, { tokens, vector, targets: closestTo(thought) }, time)
+  else effects.shimmer(thought, time)
   if (isNew) scheduleClustering(), scheduleSave()
   if (waitingExplain && waitingExplain.every((t) => t.wordVectors)) {
     const selection = waitingExplain
     waitingExplain = undefined
     startExplain(selection)
   }
+}
+
+/** The thoughts most like `thought`, centered the way clustering sees them (see meaning/center.js). Up to 3, most similar first. */
+function closestTo(thought) {
+  const embedded = thoughts.filter((t) => t.vector)
+  if (embedded.length < 2) return []
+  const center = sentenceCenter(embedded.map((t) => t.vector))
+  const own = centered(thought.vector, center)
+  return embedded
+    .filter((t) => t !== thought)
+    .map((t) => ({ thought: t, similarity: dotProduct(own, centered(t.vector, center)) }))
+    .filter((c) => c.similarity > 0.05)
+    .sort((a, b) => b.similarity - a.similarity)
+    .slice(0, 3)
 }
 
 function scheduleClustering(delay = CLUSTER_DEBOUNCE_MS) {
@@ -188,6 +233,7 @@ async function runClustering() {
   const { labels, links } = await meaning.cluster(
     embedded.map((t) => t.vector),
     algorithm,
+    embedded.map((t) => t.cluster ?? null),
   )
   setNeighbors(embedded, links)
   for (const t of embedded) if (!thoughts.includes(t)) unlinkNeighbors(t, thoughts)
@@ -197,6 +243,7 @@ async function runClustering() {
     present.map(([, label]) => label),
     time,
   )
+  namer.update(clusters.filter((c) => !c.dyingAt))
 }
 
 function scheduleSave() {
@@ -207,6 +254,28 @@ function scheduleSave() {
 /** Saves the view the user chose, not the one an explanation is showing. */
 function save() {
   saveBoard(thoughts, explainer.restingCamera ?? camera)
+}
+
+function namingSettings() {
+  try {
+    return { key: localStorage.getItem(NAMING_KEYS.key) ?? "", isOn: localStorage.getItem(NAMING_KEYS.isOn) !== "off" }
+  } catch {
+    return { key: "", isOn: false }
+  }
+}
+
+/** A cluster's notes for naming, most typical first: closest to the cluster's average meaning, so outliers come last. */
+function notesOf(cluster) {
+  const members = thoughts.filter((t) => cluster.members.has(t.id) && t.vector)
+  if (!members.length) return []
+  const center = sentenceCenter(thoughts.filter((t) => t.vector).map((t) => t.vector))
+  const vectors = members.map((t) => centered(t.vector, center))
+  const middle = new Float32Array(vectors[0].length)
+  for (const v of vectors) for (let k = 0; k < v.length; k++) middle[k] += v[k]
+  return members
+    .map((t, i) => ({ text: t.text, score: dotProduct(vectors[i], middle) }))
+    .sort((a, b) => b.score - a.score)
+    .map((m) => m.text)
 }
 
 function measureLabel(name) {
@@ -237,9 +306,10 @@ function start(now) {
       time += dt
       step(dt)
     }
-    render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus })
+    render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus, effects })
     explainer.draw(ctx, theme, pointer)
     placeComposer()
+    placeEmbedPill()
     if (now - windowStart > 500) {
       showStats((frames * 1000) / (now - windowStart), worst)
       frames = 0
@@ -253,6 +323,7 @@ function start(now) {
 function step(dt) {
   camera.update(dt)
   explainer.update(dt)
+  effects.update(time, thoughts, camera)
 
   const sinceMove = performance.now() - pointer.movedAt
   if (sinceMove > 40) {
@@ -327,7 +398,8 @@ function updateClusterHover(hoveredCard, dt) {
     if (isHovered) {
       cluster.reveal = Math.min(1, cluster.reveal + dt / OUTLINE_DRAW_SECONDS)
       cluster.outlineAlpha += (1 - cluster.outlineAlpha) * approach(10, dt)
-    } else {
+    }
+    if (!isHovered) {
       cluster.outlineAlpha += (0 - cluster.outlineAlpha) * approach(5, dt)
       if (cluster.outlineAlpha < 0.01) cluster.reveal = 0
     }
@@ -367,6 +439,8 @@ function bindEvents() {
     gesture.startX = gesture.lastX = e.clientX
     gesture.startY = gesture.lastY = e.clientY
     gesture.card = cardAt(e.clientX, e.clientY)
+    gesture.isOnExpand = Boolean(gesture.card && isTruncated(gesture.card) && expandIconAt(gesture.card, camera.toWorldX(e.clientX), camera.toWorldY(e.clientY)))
+    if (gesture.card && !gesture.isOnExpand) gesture.card.isPressed = true
     gesture.samples = [{ t: e.timeStamp, x: e.clientX, y: e.clientY }]
   })
 
@@ -379,7 +453,7 @@ function bindEvents() {
     gesture.lastY = e.clientY
     if (gesture.mode === "press" && Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) > CLICK_SLOP) {
       gesture.mode = gesture.card ? "drag" : "pan"
-      if (gesture.card) moveToTop(gesture.card)
+      if (gesture.card) moveToTop(gesture.card), (gesture.card.isPressed = false)
     }
     if (gesture.mode === "pan") {
       camera.panBy(dx, dy)
@@ -396,7 +470,7 @@ function bindEvents() {
     const { mode, card, samples } = gesture
     gesture.mode = "idle"
     gesture.card = undefined
-    if (card) card.isDragging = false
+    if (card) (card.isDragging = false), (card.isPressed = false)
     if (mode === "drag") scheduleSave()
     if (mode === "pan") {
       const first = samples[0]
@@ -405,13 +479,15 @@ function bindEvents() {
       return
     }
     if (mode !== "press") return
+    if (card && gesture.isOnExpand) return setExpanded(card, !card.isExpanded)
     if (card) return toggleSelected(card)
     if (composerAnchor && composerInput.value.trim()) return commitComposer()
     if (thoughts.some((t) => t.isSelected)) return clearSelection()
+    sound.addClick(e.clientX)
     openComposer(e.clientX, e.clientY)
   })
   canvas.addEventListener("pointercancel", () => {
-    if (gesture.card) gesture.card.isDragging = false
+    if (gesture.card) (gesture.card.isDragging = false), (gesture.card.isPressed = false)
     gesture.mode = "idle"
     gesture.card = undefined
   })
@@ -437,22 +513,26 @@ function bindEvents() {
 
   composerInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") commitComposer()
-    if (e.key === "Escape") closeComposer()
+    if (e.key === "Escape") closeComposer({ animate: true })
     e.stopPropagation()
   })
 
   addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    const pick = { 1: "signal", 2: "ledger", 3: "lattice" }[e.key]
-    if (pick) applyTheme(THEMES[pick])
+    if (e.key === "?") return helpDialog.showModal()
     if (e.key === "0") camera.centerOn(0, 0, view.width, view.height, 1)
-    if (e.key === "Escape") explainer.isActive ? explainer.skip() : clearSelection()
+    if (e.key === "Escape") {
+      const expanded = thoughts.filter((t) => t.isExpanded)
+      if (explainer.isActive) explainer.skip()
+      else if (expanded.length) for (const t of expanded) setExpanded(t, false)
+      else clearSelection()
+    }
     if (e.key === "e") explainSelection()
     if (e.key === "Backspace" || e.key === "Delete") removeThoughts(thoughts.filter((t) => t.isSelected))
   })
 
   algorithmButton.addEventListener("click", () => {
-    algorithm = algorithm === "hdbscan" ? "agglomerative" : "hdbscan"
+    algorithm = algorithm === "agglomerative" ? "hdbscan" : "agglomerative"
     algorithmButton.textContent = algorithm
     scheduleClustering(0)
   })
@@ -462,9 +542,51 @@ function bindEvents() {
     removeThoughts([...thoughts])
   })
 
-  for (const button of themeButtons) button.addEventListener("click", () => applyTheme(THEMES[button.dataset.themePick]))
+  const soundButton = document.querySelector("#sound")
+  const showSound = () => {
+    const label = sound.isMuted() ? "Unmute sounds" : "Mute sounds"
+    soundButton.setAttribute("aria-pressed", `${sound.isMuted()}`)
+    soundButton.title = label
+    soundButton.setAttribute("aria-label", label)
+  }
+  showSound()
+  soundButton.addEventListener("click", () => {
+    sound.setMuted(!sound.isMuted())
+    showSound()
+  })
 
-  document.querySelector("#embed").addEventListener("click", explainSelection)
+  themeButton.addEventListener("click", () => {
+    applyTheme(theme === THEMES.lattice ? THEMES.ledger : THEMES.lattice)
+    try {
+      localStorage.setItem(THEME_KEY, theme.name)
+    } catch {}
+  })
+
+  embedPill.addEventListener("click", explainSelection)
+
+  document.querySelector("#help-button").addEventListener("click", () => helpDialog.showModal())
+  helpDialog.addEventListener("keydown", (e) => e.stopPropagation())
+
+  composerInput.addEventListener("input", () => (composerGhost.hidden = composerInput.value.length > 0))
+
+  const namesDialog = document.querySelector("#names")
+  const namesForm = namesDialog.querySelector("form")
+  document.querySelector("#names-button").addEventListener("click", () => {
+    const { key, isOn } = namingSettings()
+    namesForm.elements.key.value = key
+    namesForm.elements.isOn.checked = isOn
+    namesDialog.showModal()
+  })
+  namesDialog.addEventListener("close", () => {
+    if (namesDialog.returnValue !== "save") return
+    try {
+      localStorage.setItem(NAMING_KEYS.key, namesForm.elements.key.value.trim())
+      localStorage.setItem(NAMING_KEYS.isOn, namesForm.elements.isOn.checked ? "on" : "off")
+    } catch {}
+    namer.update(clusters.filter((c) => !c.dyingAt))
+    namer.flush()
+  })
+  namesDialog.addEventListener("keydown", (e) => e.stopPropagation())
 }
 
 let toastTimer
@@ -494,16 +616,28 @@ function trackPointer(e) {
 
 function openComposer(sx, sy) {
   composerAnchor = { x: camera.toWorldX(sx), y: camera.toWorldY(sy) - CARD.line / 2 }
+  composerInput.value = ""
+  composerGhost.hidden = false
+  composerGhost.replaceChildren(...[...COMPOSER.placeholder].map((ch) => Object.assign(document.createElement("span"), { textContent: ch })))
+  setTimeout(() => sound.lineOpen(sx), 40)
+  composerLineState = { width: COMPOSER.stub, velocity: 0, isClosing: false, revealedAt: [...COMPOSER.placeholder].map(() => 0), lastAt: performance.now() }
   composer.hidden = false
   placeComposer()
   composerInput.focus({ preventScroll: true })
 }
 
-function closeComposer() {
-  composerAnchor = undefined
+/** Commit hides the line at once (the card takes its place); cancel lets the line spring back to a stub first. */
+function closeComposer({ animate = false } = {}) {
   composerInput.value = ""
-  composer.hidden = true
   composerInput.blur()
+  if (animate && composerLineState && !composer.hidden) {
+    composerLineState.isClosing = true
+    composerGhost.hidden = true
+    return
+  }
+  composerAnchor = undefined
+  composerLineState = undefined
+  composer.hidden = true
 }
 
 /** The card's first line lands exactly where the typed line was, so posting reads as the text letting go and floating off. */
@@ -518,6 +652,7 @@ function commitComposer() {
   thought.velY = -70
   thoughts.push(thought)
   meaning.embed(thought.id, text)
+  sound.post(camera.toScreenX(thought.homeX))
   scheduleSave()
   closeComposer()
 }
@@ -533,15 +668,65 @@ function removeThoughts(doomed) {
   scheduleSave()
 }
 
+/**
+ * Each frame: the composer follows the board, and its underline springs from a stub to full width with a little
+ * overshoot. Each placeholder letter rolls up into place once the line's growing edge passes it.
+ */
 function placeComposer() {
   if (!composerAnchor) return
   const x = camera.toScreenX(composerAnchor.x)
   const y = camera.toScreenY(composerAnchor.y)
   composer.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${camera.scale})`
+  const state = composerLineState
+  if (!state) return
+  const now = performance.now()
+  const dt = Math.min(1 / 30, (now - state.lastAt) / 1000)
+  state.lastAt = now
+  const target = state.isClosing ? 0 : COMPOSER.width
+  state.velocity += (COMPOSER.stiffness * (target - state.width) - COMPOSER.damping * state.velocity) * dt
+  state.width += state.velocity * dt
+  composerLine.style.transform = `scaleX(${Math.max(0, state.width) / COMPOSER.width})`
+  if (state.isClosing && state.width < 4) return closeComposer()
+  if (composerGhost.hidden) return
+  for (const [i, span] of [...composerGhost.children].entries()) {
+    const edge = (i + 0.6) * charWidth
+    if (!state.revealedAt[i] && state.width >= edge) state.revealedAt[i] = now
+    const p = state.revealedAt[i] ? Math.min(1, (now - state.revealedAt[i]) / COMPOSER.rollMs) : 0
+    const eased = 1 - (1 - p) ** 3
+    const style = `translateY(${((1 - eased) * COMPOSER.roll).toFixed(2)}px)`
+    if (span.style.transform !== style) span.style.transform = style
+    span.style.opacity = eased.toFixed(3)
+  }
+}
+
+/** The embed pill floats just above the selection whenever 2+ thoughts in one cluster are selected. */
+function placeEmbedPill() {
+  const selected = thoughts.filter((t) => t.isSelected)
+  const cluster = selected[0]?.cluster
+  const isReady = selected.length >= 2 && cluster && selected.every((t) => t.cluster === cluster) && !explainer.isActive
+  if (!isReady) return void (embedPill.dataset.shown !== undefined && delete embedPill.dataset.shown)
+  let top = Infinity
+  let left = Infinity
+  let right = -Infinity
+  for (const t of selected) {
+    top = Math.min(top, camera.toScreenY(t.y - t.h / 2))
+    left = Math.min(left, camera.toScreenX(t.x - t.w / 2))
+    right = Math.max(right, camera.toScreenX(t.x + t.w / 2))
+  }
+  const width = embedPill.offsetWidth
+  const x = Math.round(Math.min(view.width - width - 12, Math.max(12, (left + right) / 2 - width / 2)))
+  const y = Math.round(Math.max(56, top - 40))
+  const transform = `translate3d(${x}px, ${y}px, 0)`
+  if (embedPill.style.transform !== transform) embedPill.style.transform = transform
+  if (embedPill.dataset.shown === undefined) embedPill.dataset.shown = ""
 }
 
 function toggleSelected(card) {
   card.isSelected = !card.isSelected
+  if (!card.isSelected) return
+  const cluster = clusters.find((c) => c.id === card.cluster)
+  effects.puff(card, cluster ? theme.clusters[cluster.color] : theme.ink, time)
+  sound.select(camera.toScreenX(card.x))
 }
 
 function clearSelection() {
@@ -553,11 +738,21 @@ function moveToTop(card) {
   thoughts.push(card)
 }
 
+/** Dark is lattice, light is ledger. A saved choice wins; otherwise the system setting decides. */
+function initialTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY)
+    if (saved === "lattice" || saved === "ledger") return THEMES[saved]
+  } catch {}
+  return matchMedia("(prefers-color-scheme: light)").matches ? THEMES.ledger : THEMES.lattice
+}
+
 function applyTheme(next) {
   theme = next
   document.documentElement.dataset.theme = next.name
-  for (const button of themeButtons) button.setAttribute("aria-pressed", `${button.dataset.themePick === next.name}`)
-  history.replaceState(null, "", `#${next.name}`)
+  const label = next === THEMES.lattice ? "Switch to light mode" : "Switch to dark mode"
+  themeButton.title = label
+  themeButton.setAttribute("aria-label", label)
 }
 
 /** Keeps whatever was at the middle of the window at the middle after the window changes size. */

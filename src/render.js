@@ -1,16 +1,26 @@
-import { CARD, lineCenterY } from "./thoughts.js"
+import { CARD, EXPAND_ICON, expandIconCenter, expandedHeight, isTruncated, lineCenterY, lineReveal, lineTop, openness } from "./thoughts.js"
 import { easeInOutCubic, easeOutCubic, smoothstep } from "./motion.js"
 
 const FONT = `${CARD.fontSize}px "JetBrains Mono", monospace`
 const LABEL_FONT = `500 10px "JetBrains Mono", monospace`
 const GRID_BASE = 40
 const HALO_RINGS = 4
+/** How long a cluster label takes to crossfade to a new name. */
+const RENAME_FADE_MS = 700
 /** How long a thought's key word stays underlined after embed, and how long its fade at the end takes. */
 const KEY_WORD = { keepMs: 20 * 60 * 1000, fadeMs: 2 * 60 * 1000 }
 const MAX_SPRITE_DENSITY = 12
+const NOTE_FONT = `9px "JetBrains Mono", monospace`
+/**
+ * A collapsed long card fades its last line toward the end: full ink up to `from` of the line's width, then down to
+ * `floor`, drawn as `strips` slices of the text bitmap. The fade lifts as the card opens.
+ */
+const LAST_LINE_FADE = { from: 0.45, floor: 0.08, strips: 14 }
+/** The expand icon is faint until the card is hovered. */
+const ICON_ALPHA = { rest: 0.3, hover: 0.8 }
 
 /** Draws one frame. World things draw under the camera transform; labels and the grid draw in screen pixels so they stay crisp and sized for reading at any zoom. */
-export function render(ctx, { width, height, dpr, camera, pointer, theme, thoughts, clusters, threads, time, focus }) {
+export function render(ctx, { width, height, dpr, camera, pointer, theme, thoughts, clusters, threads, time, focus, effects }) {
   const s = camera.scale
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.globalAlpha = 1
@@ -31,6 +41,7 @@ export function render(ctx, { width, height, dpr, camera, pointer, theme, though
   }
 
   for (const thread of threads) thread.draw(ctx, camera, time, theme, "line")
+  effects?.draw(ctx, camera, theme, time, "under")
 
   const textAlpha = smoothstep(0.26, 0.5, s)
   ctx.font = FONT
@@ -39,6 +50,7 @@ export function render(ctx, { width, height, dpr, camera, pointer, theme, though
   for (const t of thoughts) drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus)
 
   for (const thread of threads) thread.draw(ctx, camera, time, theme, "marks")
+  effects?.draw(ctx, camera, theme, time, "over")
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   drawLabels(ctx, clusters, camera, theme, focus)
@@ -51,6 +63,7 @@ function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
   if (alpha <= 0.01) return
   ctx.save()
   ctx.translate(t.x, t.y)
+  if (t.size !== 1) ctx.scale(t.size, t.size)
   const x = -t.w / 2
   const y = -t.h / 2
 
@@ -89,36 +102,162 @@ function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
     } else ctx.fillRect(x, y + 6, 2, t.h - 12)
   }
 
+  const isLong = isTruncated(t)
   if (textAlpha < 1) {
-    ctx.globalAlpha = alpha * (1 - textAlpha) * 0.32
     ctx.fillStyle = theme.ink
     for (const [i, line] of t.lines.entries()) {
+      const reveal = lineReveal(t, i)
+      if (reveal <= 0) break
+      ctx.globalAlpha = alpha * (1 - textAlpha) * 0.32 * reveal
       ctx.fillRect(x + CARD.padX, lineCenterY(t, i) - 3, line.length * t.charWidth, 6)
     }
   }
   if (textAlpha > 0) {
-    ctx.globalAlpha = alpha * textAlpha * (theme.text + Math.max(t.hover, t.select) * (1 - theme.text))
+    const inkAlpha = alpha * textAlpha * (theme.text + Math.max(t.hover, t.select) * (1 - theme.text))
+    ctx.globalAlpha = inkAlpha
     const sprite = textSprite(t, s * dpr, theme)
-    if (sprite) ctx.drawImage(sprite.canvas, x, y, sprite.canvas.width / sprite.density, sprite.canvas.height / sprite.density)
+    if (isLong) drawLongText(ctx, t, x, y, sprite, inkAlpha, theme)
+    else if (sprite) ctx.drawImage(sprite.canvas, x, y, sprite.canvas.width / sprite.density, sprite.canvas.height / sprite.density)
     else {
       ctx.fillStyle = theme.ink
       for (const [i, line] of t.lines.entries()) ctx.fillText(line, x + CARD.padX, lineCenterY(t, i))
     }
     const key = t.keyWord
     const age = key ? Date.now() - key.at : Infinity
-    if (key && age < KEY_WORD.keepMs) {
+    const keyReveal = key ? lineReveal(t, key.span.line ?? 0) : 0
+    if (key && age < KEY_WORD.keepMs && keyReveal > 0) {
       const grow = Math.min(1, age / 500)
-      ctx.globalAlpha = alpha * Math.min(1, (KEY_WORD.keepMs - age) / KEY_WORD.fadeMs)
+      ctx.globalAlpha = alpha * keyReveal * Math.min(1, (KEY_WORD.keepMs - age) / KEY_WORD.fadeMs)
       ctx.fillStyle = theme.clusters[key.colorKey] ?? theme.accent
       ctx.fillRect(key.span.x - (key.span.w / 2) * grow, key.span.y + CARD.fontSize / 2 + 1.5, key.span.w * grow, 1.6)
     }
     if (isFocused && focus.amount > 0.01) {
-      ctx.globalAlpha = alpha * 0.72 * focus.amount
       ctx.fillStyle = theme.cardFill
-      for (const span of focus.fillers.get(t.id) ?? []) ctx.fillRect(span.x - span.w / 2 - 1, span.y - span.h / 2, span.w + 2, span.h)
+      for (const span of focus.fillers.get(t.id) ?? []) {
+        const reveal = lineReveal(t, span.line ?? 0)
+        if (reveal <= 0) continue
+        ctx.globalAlpha = alpha * 0.72 * focus.amount * reveal
+        ctx.fillRect(span.x - span.w / 2 - 1, span.y - span.h / 2, span.w + 2, span.h)
+      }
     }
+    if (isLong) drawExpandControls(ctx, t, s, dpr, theme, alpha * textAlpha)
   }
   ctx.restore()
+}
+
+/**
+ * A long card's text, line by line from its bitmap: each line fades in as the growing card uncovers it, and while
+ * collapsed the last shown line fades out toward its end. Nothing past the card's current height is drawn.
+ */
+function drawLongText(ctx, t, x, y, sprite, inkAlpha, theme) {
+  const fade = 1 - smoothstep(0, 0.6, openness(t))
+  ctx.fillStyle = theme.ink
+  for (const [i, line] of t.lines.entries()) {
+    const reveal = lineReveal(t, i)
+    if (reveal <= 0) break
+    const a = inkAlpha * reveal
+    const isFading = i === CARD.maxLines - 1 && fade > 0.001
+    if (!sprite) {
+      ctx.globalAlpha = isFading ? a * (1 - fade * (1 - LAST_LINE_FADE.floor) * 0.5) : a
+      ctx.fillText(line, x + CARD.padX, y + lineTop(i))
+      continue
+    }
+    const d = sprite.density
+    const top = Math.max(0, Math.floor((lineTop(i) - CARD.line / 2) * d))
+    const height = Math.min(sprite.canvas.height, Math.ceil((lineTop(i) + CARD.line / 2) * d)) - top
+    const slice = (left, right, sliceAlpha) => {
+      if (right <= left) return
+      ctx.globalAlpha = sliceAlpha
+      ctx.drawImage(sprite.canvas, left, top, right - left, height, x + left / d, y + top / d, (right - left) / d, height / d)
+    }
+    if (!isFading) {
+      slice(0, sprite.canvas.width, a)
+      continue
+    }
+    const textWidth = line.length * t.charWidth
+    const from = Math.round((CARD.padX + textWidth * LAST_LINE_FADE.from) * d)
+    const end = Math.min(sprite.canvas.width, Math.ceil((CARD.padX + textWidth) * d) + 1)
+    slice(0, from, a)
+    for (let k = 0; k < LAST_LINE_FADE.strips; k++) {
+      const left = Math.round(from + ((end - from) * k) / LAST_LINE_FADE.strips)
+      const right = Math.round(from + ((end - from) * (k + 1)) / LAST_LINE_FADE.strips)
+      const dim = (1 - LAST_LINE_FADE.floor) * smoothstep(0, 1, (k + 0.5) / LAST_LINE_FADE.strips)
+      slice(left, right, a * (1 - fade * dim))
+    }
+  }
+}
+
+/** The "+N lines" note (collapsed only) and the expand icon in the footer, both riding the card's animating bottom edge. */
+function drawExpandControls(ctx, t, s, dpr, theme, alpha) {
+  const at = expandIconCenter(t)
+  const open = openness(t)
+  const hot = ICON_ALPHA.rest + t.hover * (ICON_ALPHA.hover - ICON_ALPHA.rest)
+  const noteAlpha = alpha * (1 - smoothstep(0, 0.35, open)) * (0.55 + 0.25 * t.hover)
+  if (noteAlpha > 0.01) {
+    const right = at.x - EXPAND_ICON.size / 2 - 5
+    const note = noteSprite(t, s * dpr, theme)
+    ctx.globalAlpha = noteAlpha * theme.text
+    if (note) {
+      const w = note.canvas.width / note.density
+      const h = note.canvas.height / note.density
+      ctx.drawImage(note.canvas, right - w, at.y - h / 2, w, h)
+    } else {
+      ctx.font = NOTE_FONT
+      ctx.textAlign = "right"
+      ctx.fillStyle = theme.ink
+      ctx.fillText(noteText(t), right, at.y)
+      ctx.textAlign = "left"
+      ctx.font = FONT
+    }
+  }
+  drawExpandIcon(ctx, at.x, at.y, open, theme.ink, alpha * hot)
+}
+
+/**
+ * Two diagonal arrows. Collapsed, their heads point out to the corners ("maximize"); expanded, they point in to the
+ * middle ("minimize"). The shafts stay and the heads crossfade as the card opens, so the glyph turns over with the height.
+ */
+function drawExpandIcon(ctx, cx, cy, open, color, alpha) {
+  if (alpha <= 0.01) return
+  const r = EXPAND_ICON.size / 2
+  const inner = 1.3
+  const head = 2.4
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1
+  const corners = [
+    [1, -1],
+    [-1, 1],
+  ]
+  ctx.globalAlpha = alpha
+  ctx.beginPath()
+  for (const [dx, dy] of corners) {
+    ctx.moveTo(cx + dx * inner, cy + dy * inner)
+    ctx.lineTo(cx + dx * r, cy + dy * r)
+  }
+  ctx.stroke()
+  for (const [heads, headAlpha] of [
+    ["out", 1 - open],
+    ["in", open],
+  ]) {
+    if (headAlpha <= 0.01) continue
+    ctx.globalAlpha = alpha * headAlpha
+    ctx.beginPath()
+    for (const [dx, dy] of corners) {
+      const tip = heads === "out" ? r : inner
+      const back = heads === "out" ? -head : head
+      const px = cx + dx * tip
+      const py = cy + dy * tip
+      ctx.moveTo(px + dx * back, py)
+      ctx.lineTo(px, py)
+      ctx.lineTo(px, py + dy * back)
+    }
+    ctx.stroke()
+  }
+}
+
+function noteText(t) {
+  const hidden = t.lines.length - CARD.maxLines
+  return `+${hidden} ${hidden === 1 ? "line" : "lines"}`
 }
 
 /**
@@ -129,21 +268,42 @@ function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
  * Past MAX_SPRITE_DENSITY, glyphs are big enough that drawing them directly looks fine.
  */
 function textSprite(t, deviceScale, theme) {
+  return cachedSprite(t, "sprite", deviceScale, theme, t.w, expandedHeight(t), (sctx) => {
+    sctx.font = FONT
+    sctx.textBaseline = "middle"
+    sctx.fillStyle = theme.ink
+    for (const [i, line] of t.lines.entries()) sctx.fillText(line, CARD.padX, lineTop(i))
+  })
+}
+
+/** The "+N lines" note, bitmapped for the same reason as the card text. */
+function noteSprite(t, deviceScale, theme) {
+  const text = noteText(t)
+  const w = Math.ceil(text.length * t.charWidth * (9 / CARD.fontSize)) + 2
+  return cachedSprite(t, "noteSprite", deviceScale, theme, w, 12, (sctx) => {
+    sctx.font = NOTE_FONT
+    sctx.textBaseline = "middle"
+    sctx.textAlign = "right"
+    sctx.fillStyle = theme.ink
+    sctx.fillText(text, w, 6)
+  })
+}
+
+/** A bitmap of `w` × `h` world units kept on the thought under `slot`, redrawn only when the theme or density changes. */
+function cachedSprite(t, slot, deviceScale, theme, w, h, paint) {
   const density = 2 ** (Math.round(Math.log2(deviceScale) * 4) / 4)
   if (density > MAX_SPRITE_DENSITY) return
   const key = `${theme.name}|${density}`
-  if (t.sprite?.key === key) return t.sprite
-  const canvas = t.sprite?.canvas ?? document.createElement("canvas")
-  canvas.width = Math.ceil(t.w * density)
-  canvas.height = Math.ceil(t.h * density)
+  const cached = t[slot]
+  if (cached?.key === key) return cached
+  const canvas = cached?.canvas ?? document.createElement("canvas")
+  canvas.width = Math.ceil(w * density)
+  canvas.height = Math.ceil(h * density)
   const sctx = canvas.getContext("2d")
   sctx.setTransform(density, 0, 0, density, 0, 0)
-  sctx.font = FONT
-  sctx.textBaseline = "middle"
-  sctx.fillStyle = theme.ink
-  for (const [i, line] of t.lines.entries()) sctx.fillText(line, CARD.padX, lineCenterY(t, i) + t.h / 2)
-  t.sprite = { key, canvas, density }
-  return t.sprite
+  paint(sctx)
+  t[slot] = { key, canvas, density }
+  return t[slot]
 }
 
 function drawLabels(ctx, clusters, camera, theme, focus) {
@@ -154,18 +314,25 @@ function drawLabels(ctx, clusters, camera, theme, focus) {
   for (const cluster of clusters) {
     const alpha = cluster.labelAlpha * (focus && cluster.id !== focus.clusterId ? 1 - 0.85 * focus.amount : 1)
     if (alpha <= 0.01) continue
-    const text = cluster.name.toUpperCase()
     const sx = camera.toScreenX(cluster.labelX)
     const sy = camera.toScreenY(cluster.labelY) - (1 - alpha) * 6
     const hot = cluster.hover
     const color = theme.clusters[cluster.color]
-    ctx.globalAlpha = alpha * (theme.label + hot * (1 - theme.label))
+    const textAlpha = alpha * (theme.label + hot * (1 - theme.label))
+    const swap = cluster.previousName ? Math.min(1, (performance.now() - cluster.renamedAt) / RENAME_FADE_MS) : 1
     ctx.fillStyle = theme.clusterInk ? color : theme.ink
-    ctx.fillText(text, sx + 7, sy + 4)
+    if (swap < 1) {
+      ctx.globalAlpha = textAlpha * (1 - swap)
+      ctx.fillText(cluster.previousName.toUpperCase(), sx + 7, sy + 4 - swap * 5)
+    }
+    const text = cluster.name.toUpperCase()
+    ctx.globalAlpha = textAlpha * swap
+    ctx.fillText(text, sx + 7, sy + 4 + (1 - swap) * 5)
     const width = ctx.measureText(text).width
+    const oldWidth = swap < 1 ? ctx.measureText(cluster.previousName.toUpperCase()).width : width
     ctx.globalAlpha = alpha
     ctx.fillStyle = color
-    ctx.fillRect(sx + 7 - width / 2 - 12, sy - 3, 6, 6)
+    ctx.fillRect(sx + 7 - (oldWidth + (width - oldWidth) * swap) / 2 - 12, sy - 3, 6, 6)
   }
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0px"
 }

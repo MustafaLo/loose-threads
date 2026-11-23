@@ -3,7 +3,7 @@ import { distanceMatrix } from "./hdbscan.js"
 /**
  * Average-linkage agglomerative clustering: every thought starts alone, then the two closest groups merge,
  * again and again, until the closest pair is less similar than `minSimilarity`.
- * Vectors arrive centered (see worker.js), where 0 means "as similar as two average thoughts on this board".
+ * Vectors arrive centered (see center.js), where 0 means "no more alike than two typical short sentences".
  * Group distance is the average distance over all cross pairs. Groups left with one thought are noise (-1).
  */
 export function agglomerative(vectors, { minSimilarity = 0 } = {}) {

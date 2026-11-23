@@ -1,6 +1,8 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js"
 import { agglomerative } from "./agglomerative.js"
 import { dot, hdbscan } from "./hdbscan.js"
+import { normalize, wordVectors } from "./tokens.js"
+import { centered, sentenceCenter } from "./center.js"
 
 /**
  * Runs off the main thread so the model and the clustering math never stall the animation.
@@ -9,12 +11,29 @@ import { dot, hdbscan } from "./hdbscan.js"
  *
  * In:  { type: "embed", id, text }                 → out: { type: "embedded", id, vector, words }
  *      `words` holds one vector per word of the text, in reading order: { word, vector } (see wordVectors).
- *      { type: "cluster", requestId, vectors, algorithm } → out: { type: "clustered", requestId, labels, links }
+ *      `tokens` lists the model's word pieces with where they sit in the text: { text, start, end, isPiece }.
+ *      { type: "cluster", requestId, vectors, algorithm, previous? } → out: { type: "clustered", requestId, labels, links }
+ *      `previous` is optional and aligned with `vectors`: each thought's cluster id from the last pass, or null.
  *      `links` lists [i, j, similarity] for every pair that is more similar than the board's average pair.
  *      { type: "name", requestId, words, vectors }      → out: { type: "named", requestId, word }
  * Out: { type: "status", stage, progress? }  while the model loads.
  */
 const MODEL = "Xenova/bge-small-en-v1.5"
+/** HDBSCAN needs enough thoughts to tell dense from sparse; below this many, agglomerative clustering is used instead. */
+const SMALL_BOARD = 8
+/**
+ * Agglomerative keeps merging while the closest two groups average at least this similarity. Chosen on a 41-thought
+ * test board (coffee, running, travel, work, cooking…): 0.14 gave one cluster per topic, 0.10 merged coffee into
+ * cooking, and HDBSCAN either split topics into pairs or blurred them into three mixed blobs.
+ */
+const MERGE_MIN = 0.14
+/**
+ * A cluster must be real: each member's average similarity to the rest of its cluster must reach this.
+ * With reference centering, related thoughts score about 0.15–0.3 and unrelated ones about 0 (±0.06).
+ */
+const CLUSTER_MIN = 0.1
+/** A thought leaves its previous cluster only if its new home is at least this much more similar on average (see withStableMembers). */
+const SWITCH_MARGIN = 0.03
 
 env.allowLocalModels = false
 
@@ -29,8 +48,9 @@ self.onmessage = async ({ data }) => {
       const [, count, size] = output.dims
       const tokenVector = (i) => output.data.subarray(i * size, (i + 1) * size)
       const vector = normalize(Float32Array.from(tokenVector(0)))
-      const words = wordVectors(data.text, extract.tokenizer.tokenize(data.text), tokenVector, count, size)
-      self.postMessage({ type: "embedded", id: data.id, vector, words })
+      const pieces = extract.tokenizer.tokenize(data.text)
+      const { words, tokens } = wordVectors(data.text, pieces, tokenVector, count, size)
+      self.postMessage({ type: "embedded", id: data.id, vector, words, tokens })
     } catch (error) {
       self.postMessage({ type: "status", stage: "error", message: String(error) })
     }
@@ -40,60 +60,100 @@ self.onmessage = async ({ data }) => {
     self.postMessage({ type: "named", requestId: data.requestId, word: await closestWord(extract, data.words, data.vectors) })
   }
   if (data.type === "cluster") {
-    const vectors = centered(data.vectors)
-    const labels = data.algorithm === "agglomerative" ? agglomerative(vectors) : hdbscan(vectors)
+    const vectors = centeredAll(data.vectors)
+    const useAgglomerative = data.algorithm === "agglomerative" || vectors.length < SMALL_BOARD
+    const found = useAgglomerative ? agglomerative(vectors, { minSimilarity: MERGE_MIN }) : hdbscan(vectors)
+    const joined = withLooseJoined(withoutWeakMembers(found, vectors), vectors)
+    const labels = withStableMembers(joined, vectors, data.previous)
     self.postMessage({ type: "clustered", requestId: data.requestId, labels, links: positiveLinks(vectors) })
   }
 }
 
 /**
- * One model run gives a vector per token: the first, [CLS], is the sentence vector, trained to summarize the whole text;
- * the rest belong to word pieces, each shaped by the sentence around it.
- * This joins the pieces back into the words a card shows: each token is found in the text, in order, by its characters,
- * and a word's vector is the average of its pieces ("bo" "##uld" "##ering" → "bouldering"). Punctuation tokens fall outside words.
- * Words match /[A-Za-z'’-]+/ in reading order, the same rule the cards use, so the i-th entry is the card's i-th word.
+ * Clustering algorithms group by relative closeness, so on their own they will pair up two leftovers that are merely
+ * less unrelated than everything else. This removes, one at a time, the member whose average similarity to the rest
+ * of its cluster is lowest, until every member reaches CLUSTER_MIN; a cluster left with one member dissolves.
  */
-function wordVectors(text, tokens, tokenVector, count, size) {
-  const lower = text.toLowerCase()
-  const words = [...text.matchAll(/[A-Za-z'’-]+/g)].map((m) => ({ word: m[0].toLowerCase().replace(/’/g, "'"), start: m.index, end: m.index + m[0].length, sum: new Float32Array(size), pieces: 0 }))
-  let cursor = 0
-  for (const [i, token] of tokens.entries()) {
-    if (i + 1 >= count - 1) break
-    const piece = token.replace(/^##/, "")
-    const at = lower.indexOf(piece, cursor)
-    if (at === -1) continue
-    cursor = at + piece.length
-    const word = words.find((w) => at >= w.start && at < w.end)
-    if (!word) continue
-    const v = tokenVector(i + 1)
-    for (let k = 0; k < size; k++) word.sum[k] += v[k]
-    word.pieces++
+function withoutWeakMembers(labels, vectors) {
+  const result = [...labels]
+  for (const label of new Set(labels)) {
+    if (label < 0) continue
+    let members = result.flatMap((l, i) => (l === label ? [i] : []))
+    while (members.length >= 2) {
+      const scores = members.map((i) => members.reduce((sum, j) => (j === i ? sum : sum + dot(vectors[i], vectors[j])), 0) / (members.length - 1))
+      const weakest = scores.indexOf(Math.min(...scores))
+      if (scores[weakest] >= CLUSTER_MIN) break
+      result[members[weakest]] = -1
+      members = members.filter((_, k) => k !== weakest)
+    }
+    if (members.length < 2) for (const i of members) result[i] = -1
   }
-  return words.map(({ word, sum, pieces }) => ({ word, vector: pieces ? normalize(sum) : null }))
-}
-
-function normalize(v) {
-  const length = Math.hypot(...v) || 1
-  for (let k = 0; k < v.length; k++) v[k] /= length
-  return v
+  return result
 }
 
 /**
- * Every sentence embedding shares one big common direction ("this is an English sentence"), which squeezes all
- * similarities into a narrow band (about 0.3 to 0.7 with this model). Subtracting the board's average vector and
- * re-normalizing removes that shared part, so similarity measures what sets thoughts apart from the rest of the board.
- * With fewer than 4 thoughts the average is mostly those thoughts themselves, so they are left as they are.
+ * Merging needs MERGE_MIN, but staying in a cluster only needs CLUSTER_MIN, so a thought just under MERGE_MIN would be
+ * allowed to stay yet could never join; the layout would pull it right up to the cluster and leave it outside.
+ * Each loose thought now joins the cluster it is most similar to on average, if that average reaches CLUSTER_MIN,
+ * the same rule members are held to. Averages are taken against the clusters as they were before anyone joined.
  */
-function centered(vectors) {
-  if (vectors.length < 4) return vectors
-  const mean = new Float32Array(vectors[0].length)
-  for (const v of vectors) for (let k = 0; k < v.length; k++) mean[k] += v[k] / vectors.length
-  return vectors.map((v) => {
-    const c = Float32Array.from(v, (x, k) => x - mean[k])
-    const length = Math.hypot(...c) || 1
-    for (let k = 0; k < c.length; k++) c[k] /= length
-    return c
-  })
+function withLooseJoined(labels, vectors) {
+  const groups = new Map()
+  for (const [i, label] of labels.entries()) if (label >= 0) groups.set(label, [...(groups.get(label) ?? []), i])
+  const result = [...labels]
+  for (const [i, label] of labels.entries()) {
+    if (label >= 0) continue
+    let best = -1
+    let bestScore = CLUSTER_MIN
+    for (const [group, members] of groups) {
+      const score = members.reduce((sum, j) => sum + dot(vectors[i], vectors[j]), 0) / members.length
+      if (score >= bestScore) [best, bestScore] = [group, score]
+    }
+    result[i] = best
+  }
+  return result
+}
+
+/**
+ * Every pass clusters from scratch, so a thought about as close to two clusters can flip between them on each board
+ * change. Each previous cluster continues as the new label holding most of its members; a member that left it goes
+ * back unless its new label is at least SWITCH_MARGIN more similar on average, as long as it still reaches CLUSTER_MIN
+ * with the continuation. Averages are taken against the labels as they were before any thought went back, and a label
+ * left with one member dissolves. `previous` holds each thought's last cluster id, or null; without it nothing changes.
+ */
+function withStableMembers(labels, vectors, previous) {
+  if (!previous || previous.length !== labels.length) return labels
+  const groupsOf = (ids) => {
+    const groups = new Map()
+    for (const [i, id] of ids.entries()) if (id != null && id !== -1) groups.set(id, [...(groups.get(id) ?? []), i])
+    return groups
+  }
+  const clusters = groupsOf(labels)
+  const average = (i, members) => {
+    const others = members.filter((j) => j !== i)
+    return others.length ? others.reduce((sum, j) => sum + dot(vectors[i], vectors[j]), 0) / others.length : 0
+  }
+  const result = [...labels]
+  for (const members of groupsOf(previous).values()) {
+    const counts = new Map()
+    for (const i of members) if (labels[i] >= 0) counts.set(labels[i], (counts.get(labels[i]) ?? 0) + 1)
+    if (counts.size === 0) continue
+    const continuation = [...counts].reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0]
+    for (const i of members) {
+      if (labels[i] === continuation) continue
+      const oldScore = average(i, clusters.get(continuation))
+      const newScore = labels[i] >= 0 ? average(i, clusters.get(labels[i])) : 0
+      if (oldScore >= CLUSTER_MIN && newScore - oldScore < SWITCH_MARGIN) result[i] = continuation
+    }
+  }
+  for (const members of groupsOf(result).values()) if (members.length < 2) result[members[0]] = -1
+  return result
+}
+
+/** Centers the thoughts on the reference blended with the board (see center.js). */
+function centeredAll(vectors) {
+  const center = sentenceCenter(vectors)
+  return vectors.map((v) => centered(v, center))
 }
 
 function positiveLinks(vectors) {

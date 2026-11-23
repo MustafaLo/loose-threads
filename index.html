@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="signal">
+<html lang="en" data-theme="lattice">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -93,9 +93,35 @@
         display: flex;
         gap: 8px;
         align-items: center;
-        & .styles {
-          display: flex;
-          gap: 4px;
+        & .icon {
+          display: grid;
+          place-items: center;
+          width: 28px;
+          height: 24px;
+          padding: 0;
+          & svg {
+            width: 14px;
+            height: 14px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.75;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+          }
+        }
+        & #sound .off,
+        & #sound[aria-pressed="true"] .on,
+        & #theme .to-dark {
+          display: none;
+        }
+        & #sound[aria-pressed="true"] .off {
+          display: block;
+        }
+        :root[data-theme="ledger"] & #theme .to-light {
+          display: none;
+        }
+        :root[data-theme="ledger"] & #theme .to-dark {
+          display: block;
         }
         & .divider {
           width: 1px;
@@ -146,19 +172,129 @@
           margin: 0;
           padding: 0 0 4px;
           border: 0;
-          border-bottom: 1px solid var(--ink-3);
           outline: none;
           background: transparent;
           color: var(--ink);
           caret-color: var(--hot);
           font: 12px/18px "JetBrains Mono", monospace;
           width: 208px;
-          &::placeholder {
-            color: var(--ink-4);
+        }
+        /* Drawn by main.js each frame: the line springs out from a stub, and the placeholder's letters roll up as it passes them. */
+        & .line {
+          position: absolute;
+          left: 0;
+          top: 21px;
+          width: 208px;
+          height: 1px;
+          background: var(--ink-3);
+          transform-origin: 0 0;
+          will-change: transform;
+        }
+        & .ghost {
+          position: absolute;
+          left: 0;
+          top: 0;
+          font: 12px/18px "JetBrains Mono", monospace;
+          color: var(--ink-4);
+          white-space: pre;
+          pointer-events: none;
+          & span {
+            display: inline-block;
+            will-change: transform, opacity;
           }
         }
         &[hidden] {
           display: none;
+        }
+      }
+      .embed-pill {
+        position: fixed;
+        top: 0;
+        left: 0;
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        color: var(--ink);
+        background: var(--bg);
+        border-color: var(--ink-3);
+        border-radius: 999px;
+        padding: 4px 10px;
+        opacity: 0;
+        pointer-events: none;
+        will-change: transform, opacity;
+        transition:
+          opacity 180ms,
+          border-color 120ms;
+        & kbd {
+          font: inherit;
+          color: var(--ink-3);
+        }
+        &[data-shown] {
+          opacity: 1;
+          pointer-events: auto;
+        }
+      }
+      dialog {
+        width: min(420px, calc(100vw - 48px));
+        padding: 20px;
+        border: 1px solid var(--ink-4);
+        border-radius: 8px;
+        background: var(--bg);
+        color: var(--ink);
+        font: inherit;
+        &::backdrop {
+          background: rgb(0 0 0 / 0.45);
+        }
+        & h3 {
+          margin: 14px 0 4px;
+          font-size: 11px;
+          font-weight: 500;
+          color: var(--ink);
+        }
+        & h2 {
+          margin: 0 0 6px;
+          font-size: 10px;
+          font-weight: 500;
+          letter-spacing: 0.12em;
+          text-transform: uppercase;
+          color: var(--ink-2);
+        }
+        & p {
+          margin: 0 0 14px;
+          color: var(--ink-3);
+          line-height: 1.6;
+        }
+        & label {
+          display: grid;
+          gap: 6px;
+          margin-bottom: 12px;
+          color: var(--ink-2);
+          &.check {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+          }
+        }
+        & input[type="password"] {
+          font: inherit;
+          color: var(--ink);
+          background: transparent;
+          border: 1px solid var(--ink-4);
+          border-radius: 4px;
+          padding: 6px 8px;
+          outline: none;
+          &:focus {
+            border-color: var(--ink-2);
+          }
+        }
+        & input[type="checkbox"] {
+          accent-color: var(--hot);
+        }
+        & .actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+          margin-top: 6px;
         }
       }
       .toast {
@@ -184,23 +320,70 @@
     <canvas id="board"></canvas>
     <div class="title">thought <b>·</b> drifts</div>
     <div class="bar">
-      <div class="styles" role="group" aria-label="Style swatch">
-        <button data-theme-pick="signal">1 signal</button>
-        <button data-theme-pick="ledger">2 ledger</button>
-        <button data-theme-pick="lattice">3 lattice</button>
-      </div>
-      <span class="divider"></span>
-      <button id="algorithm" title="Clustering algorithm">hdbscan</button>
-      <button id="embed" title="Explain how the selected thoughts connect (e)">embed</button>
+      <button id="algorithm" title="Clustering algorithm">agglomerative</button>
+      <button id="names-button" title="Name clusters with an LLM">names</button>
       <button id="clear">clear</button>
+      <span class="divider"></span>
+      <!-- Icons from Lucide (https://lucide.dev, ISC license), v1.77.0 -->
+      <button id="sound" class="icon" title="Mute sounds" aria-label="Mute sounds">
+        <svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg>
+        <svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z" /><path d="m16.5 14.5 5-5" /><path d="m16.5 9.5 5 5" /></svg>
+      </button>
+      <button id="theme" class="icon" title="Switch to light mode" aria-label="Switch to light mode">
+        <svg class="to-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg>
+        <svg class="to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></svg>
+      </button>
+      <button id="help-button" class="icon" title="How it works" aria-label="How it works">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5" /><path d="M12 17h.01" /></svg>
+      </button>
     </div>
     <div class="toast" id="toast"></div>
+    <dialog id="names">
+      <form method="dialog">
+        <h2>Cluster names</h2>
+        <p>Names clusters with Cohere. Only the notes of clusters being named are sent, and only when a cluster forms or changes a lot. The key stays in this browser.</p>
+        <label>
+          Cohere API key
+          <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="paste your key" />
+        </label>
+        <label class="check"><input name="isOn" type="checkbox" checked /> Name clusters with Cohere</label>
+        <div class="actions">
+          <button value="cancel">cancel</button>
+          <button value="save">save</button>
+        </div>
+      </form>
+    </dialog>
     <div class="composer" id="composer" hidden>
-      <input id="composer-input" type="text" placeholder="what are you thinking?" autocomplete="off" spellcheck="false" maxlength="180" />
+      <input id="composer-input" type="text" aria-label="what are you thinking?" autocomplete="off" spellcheck="false" maxlength="600" />
+      <span class="ghost" id="composer-ghost" aria-hidden="true"></span>
+      <span class="line" id="composer-line" aria-hidden="true"></span>
     </div>
+    <button class="embed-pill" id="embed" title="Explain how the selected thoughts connect (e)">embed <kbd>e</kbd></button>
+    <dialog id="help">
+      <form method="dialog">
+        <h2>How it works</h2>
+        <section>
+          <h3>Thinking</h3>
+          <p>Placeholder: what the board is for and how to add a thought.</p>
+        </section>
+        <section>
+          <h3>Clusters</h3>
+          <p>Placeholder: how thoughts drift together, how clusters form and get their names.</p>
+        </section>
+        <section>
+          <h3>Embed</h3>
+          <p>Placeholder: what the word grid shows and how to read it.</p>
+        </section>
+        <section>
+          <h3>Controls</h3>
+          <p>Placeholder: click, drag, scroll, select, delete, expand, shortcuts.</p>
+        </section>
+        <div class="actions"><button value="close">close</button></div>
+      </form>
+    </dialog>
     <div class="hud">
       <span id="stats"></span>
-      <span>click to think · select 2+ in a cluster, then embed (e) · delete removes selected · drag to pan or move · scroll to zoom · 0 reset</span>
+      <span>click to think · select 2+ in a cluster, then embed (e) · delete removes selected · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
     </div>
     <script type="module" src="./src/main.js"></script>
   </body>

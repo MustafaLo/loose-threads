@@ -1,23 +1,8 @@
 /**
- * Canvas colors per style swatch. Opacity is applied with globalAlpha at draw time,
+ * Canvas colors for the two modes: lattice is dark, ledger is light. Opacity is applied with globalAlpha at draw time,
  * so every color here is opaque and no rgba strings are built per frame.
  */
 export const THEMES = {
-  signal: {
-    name: "signal",
-    bg: "#000000",
-    ink: "#ffffff",
-    cardFill: "#000000",
-    accent: "#ff5a1f",
-    border: 0.32,
-    text: 0.8,
-    label: 0.55,
-    outline: 0.42,
-    clusterInk: false,
-    cardMark: "dot",
-    grid: false,
-    clusters: { mint: "#5fd3a5", blue: "#6aa8ff", amber: "#ffc04d", violet: "#b48cff" },
-  },
   ledger: {
     name: "ledger",
     bg: "#f2f1ec",
