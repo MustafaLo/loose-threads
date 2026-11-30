@@ -1,35 +1,42 @@
+import { MODEL_ID } from "./meaning/model.js"
+
 const KEY = "thought-drifts:board:v1"
 
 /**
- * The board lives in this browser's localStorage: each thought's text, resting position, embedding and underlined key word.
+ * The board lives in this browser's localStorage: each thought's text, resting position, embedding and the day it was
+ * written, plus the link checker's grades (see links.js), so nothing is checked twice.
  * Embeddings are stored as base64 Float32 so a reload never re-runs the model. Clusters are not stored;
- * they are recomputed from the embeddings on load.
+ * they are recomputed from the embeddings on load. Embeddings saved by a different model (see MODEL_ID) are dropped,
+ * so those thoughts are read again on load.
  */
 export function loadBoard() {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return
     const board = JSON.parse(raw)
+    const isSameModel = board.model === MODEL_ID
     return {
       ...board,
-      thoughts: board.thoughts.map((t) => ({ ...t, vector: t.vector ? decodeVector(t.vector) : null })),
+      thoughts: board.thoughts.map((t) => ({ ...t, vector: t.vector && isSameModel ? decodeVector(t.vector) : null })),
     }
   } catch {
     return
   }
 }
 
-export function saveBoard(thoughts, camera) {
+export function saveBoard(thoughts, camera, links) {
   try {
     const board = {
+      model: MODEL_ID,
       camera: { x: camera.x, y: camera.y, scale: camera.scale },
+      links,
       thoughts: thoughts.map((t) => ({
         id: t.id,
         text: t.text,
         x: Math.round(t.homeX),
         y: Math.round(t.homeY),
         vector: t.vector ? encodeVector(t.vector) : null,
-        keyWord: t.keyWord ? { word: t.keyWord.word, colorKey: t.keyWord.colorKey, at: t.keyWord.at } : undefined,
+        createdAt: t.createdAt ?? undefined,
       })),
     }
     localStorage.setItem(KEY, JSON.stringify(board))

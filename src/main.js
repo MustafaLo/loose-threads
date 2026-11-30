@@ -1,19 +1,17 @@
+import { createOutline } from "./boundary.js"
 import { createCamera } from "./camera.js"
 import { createEffects } from "./effects.js"
+import { createLinks, LINKS, pairKey } from "./links.js"
 import * as sound from "./sound/sounds.js"
-import { createExplainer } from "./explain/explain.js"
-import { fakeWordVector } from "./explain/fake-vectors.js"
-import { createWordSpace } from "./explain/word-space.js"
 import { centered, sentenceCenter } from "./meaning/center.js"
-import { createClusterTracker } from "./meaning/clusters.js"
+import { CHECKERS, keyFor } from "./meaning/checker.js"
 import { createMeaning } from "./meaning/meaning.js"
-import { createNamer } from "./meaning/namer.js"
-import { approach, easeOutCubic, mulberry32 } from "./motion.js"
+import { approach, clamp, mulberry32 } from "./motion.js"
 import { render } from "./render.js"
 import { SEED_THOUGHTS } from "./seed.js"
 import { clearBoard, loadBoard, saveBoard } from "./storage.js"
 import { THEMES } from "./themes.js"
-import { CARD, createThoughtFactory, dotProduct, expandIconAt, isTruncated, setExpanded, setNeighbors, stepThoughts, unlinkNeighbors, wordSpans } from "./thoughts.js"
+import { CARD, createThoughtFactory, dotProduct, expandIconAt, isTruncated, setExpanded, setLinked, setNeighbors, SIMILARITY, stepThoughts, unlinkNeighbors } from "./thoughts.js"
 
 const MAX_DT = 1 / 30
 /**
@@ -22,15 +20,16 @@ const MAX_DT = 1 / 30
  */
 const COMPOSER = { placeholder: "what are you thinking?", stub: 14, width: 208, stiffness: 540, damping: 26, roll: 9, rollMs: 200 }
 const CLICK_SLOP = 4
-const HOVER_GRACE_MS = 400
-const OUTLINE_DRAW_SECONDS = 2.6
-/** Screen pixels from the top card to the title's middle. */
-const LABEL_GAP = 22
-const LABEL_FADE_SECONDS = 1.6
-/** Clustering waits for the board to stop changing this long, so a burst of new thoughts costs one pass. */
-const CLUSTER_DEBOUNCE_MS = 1200
+/** The hand-drawn loop around a focused note and its links is drawn on over this long. */
+const OUTLINE_DRAW_SECONDS = 2.2
+/** Similarities and links are recomputed this long after the board stops changing. */
+const REFRESH_DEBOUNCE_MS = 300
 const SAVE_DEBOUNCE_MS = 800
-const LABEL_FONT = `500 10px "JetBrains Mono", monospace`
+/** A posted note's "checking" lines start once its reading animation has reached out to its closest notes (effects.js). */
+const CHECKING_AFTER = 3.6
+/** Clicking a note zooms to fit it and its links, between these scales, leaving room for the bar and the hud. */
+const ZOOM = { min: 0.6, max: 1.6, margin: 90 }
+const LINK_FADE = { in: 4, out: 3 }
 
 const canvas = document.querySelector("#board")
 const ctx = canvas.getContext("2d", { alpha: false })
@@ -40,10 +39,8 @@ const stats = document.querySelector("#stats")
 const toast = document.querySelector("#toast")
 const helpDialog = document.querySelector("#help")
 const themeButton = document.querySelector("#theme")
-const embedPill = document.querySelector("#embed")
 const composerLine = document.querySelector("#composer-line")
 const composerGhost = document.querySelector("#composer-ghost")
-const algorithmButton = document.querySelector("#algorithm")
 const clearButton = document.querySelector("#clear")
 
 await Promise.all([document.fonts.load(`${CARD.fontSize}px "JetBrains Mono"`), document.fonts.load(`500 10px "JetBrains Mono"`)]).catch(() => {})
@@ -58,38 +55,43 @@ const camera = createCamera()
 const pointer = { x: -9999, y: -9999, targetX: -9999, targetY: -9999, vx: 0, vy: 0, presence: 0, movedAt: 0, isInside: false }
 const gesture = { mode: "idle", startX: 0, startY: 0, lastX: 0, lastY: 0, card: undefined, samples: [] }
 const THEME_KEY = "thought-drifts:theme"
+const CHECKER_KEYS = {
+  checker: "thought-drifts:checker",
+  keys: { groq: "thought-drifts:groq-key", cohere: "thought-drifts:cohere-key" },
+}
 let theme = initialTheme()
 let composerAnchor
 let composerLineState
 let time = 0
-/**
- * `drift.debug.isFrozen = true` stops the clock so `drift.advance(s)` can step through an animation exactly.
- * `drift.debug.fakeWords = true` makes embed use the rigged word vectors in explain/fake-vectors.js instead of the model's.
- */
-const debug = { isFrozen: false, fakeWords: false }
-/** Thoughts waiting on their word vectors before embed can start. */
-let waitingExplain
+/** `drift.debug.isFrozen = true` stops the clock so `drift.advance(s)` can step through an animation exactly. */
+const debug = { isFrozen: false }
 
 const model = { stage: "loading", progress: 0 }
 const meaning = createMeaning({ onStatus: (status) => Object.assign(model, status), onEmbedded })
-const tracker = createClusterTracker(measureLabel, meaning.name)
-const NAMING_KEYS = { key: "thought-drifts:cohere-key", isOn: "thought-drifts:llm-names" }
-const namer = createNamer({
-  settings: namingSettings,
-  notesOf,
-  onName: (cluster, name) => {
-    if (name !== cluster.name) sound.rename(camera.toScreenX(cluster.labelX))
-    tracker.nameFromModel(cluster, name)
-  },
+const effects = createEffects()
+const thoughts = []
+const byId = (id) => thoughts.find((t) => t.id === id)
+/** Whether a checker is set up and has a key, so unchecked links are worth waiting for. */
+let checkerReady = false
+const links = createLinks({
+  settings: checkerSettings,
+  candidatesFor,
+  textOf: (id) => byId(id)?.text ?? "",
+  onChecked,
   onProblem: showToast,
 })
-const explainer = createExplainer({ camera, view, onKeyWords: markKeyWords, onClose: clearSelection })
-const effects = createEffects()
-const clusters = tracker.clusters
-const thoughts = []
-const threads = []
-let algorithm = "agglomerative"
-let clusterTimer
+/** Centered sentence vectors, every pair's similarity, and all of them sorted for percentiles; rebuilt by `refresh`. */
+let similarity = { vectors: new Map(), pairs: new Map(), sorted: [] }
+/** Threads on screen, keyed by pair; each fades toward `target`. */
+const drawn = new Map()
+/** When each just-posted note's "checking" lines may start. */
+const checkingFrom = new Map()
+let pinned = null
+let hovered = null
+let savedCamera
+let focusAmount = 0
+let focusOutline
+let refreshTimer
 let saveTimer
 
 const isReset = new URLSearchParams(location.search).has("reset")
@@ -109,11 +111,11 @@ else {
 applyTheme(theme)
 bindEvents()
 for (const t of thoughts) meaning.embed(t.id, t.text)
-scheduleClustering(0)
+updateCheckerReady()
 setInterval(save, 4000)
 addEventListener("pagehide", save)
 /** For poking at the board from the console: `drift.similarities()` lists every pair, most similar first; `drift.advance(2)` runs two seconds ahead. */
-window.drift = { camera, pointer, thoughts, clusters, threads, model, similarities, explainer, advance, debug }
+window.drift = { camera, pointer, thoughts, links, model, similarities, advance, debug, focus: (id) => (id ? pin(byId(id)) : unpin()) }
 requestAnimationFrame(start)
 
 /** Runs the board `seconds` ahead in 60 fps steps and draws once: for checking animations without waiting on the screen. */
@@ -122,10 +124,8 @@ function advance(seconds) {
     time += 1 / 60
     step(1 / 60)
   }
-  render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus, effects })
-  explainer.draw(ctx, theme, pointer)
+  draw()
   placeComposer()
-  placeEmbedPill()
 }
 
 /** Scatters the first-visit thoughts so you can watch them find each other. */
@@ -143,72 +143,37 @@ function seed() {
 
 function restore(board) {
   for (const saved of board.thoughts) {
-    const thought = createThought({ id: saved.id, text: saved.text, x: saved.x, y: saved.y })
+    const thought = createThought({ id: saved.id, text: saved.text, x: saved.x, y: saved.y, createdAt: saved.createdAt ?? null })
     thought.vector = saved.vector
+    thought.isRestored = true
     thought.riseFrom = 6
-    if (saved.keyWord) {
-      const span = wordSpans(thought).find((s) => s.word === saved.keyWord.word)
-      if (span) thought.keyWord = { ...saved.keyWord, span }
-    }
     thoughts.push(thought)
   }
-}
-
-/** Selected thoughts must share one cluster: links only show inside a cluster, and the animation takes its color. */
-function explainSelection() {
-  if (explainer.isActive) return explainer.skip()
-  const selected = thoughts.filter((t) => t.isSelected)
-  const clusterIds = new Set(selected.map((t) => t.cluster))
-  if (selected.length < 2 || clusterIds.size !== 1 || clusterIds.has(null)) return showToast("select 2+ thoughts in one cluster, then embed")
-  closeComposer()
-  if (selected.every((t) => t.wordVectors)) return startExplain(selected)
-  waitingExplain = selected
-  showToast(model.stage === "ready" ? "reading words…" : "waiting for the model to load…")
-  const waitingFor = selected
-  const check = () => {
-    if (waitingExplain !== waitingFor) return
-    if (model.stage !== "ready") return setTimeout(check, 4000)
-    waitingExplain = undefined
-    showToast("word vectors did not arrive; try a hard refresh (⌘⇧R)")
-  }
-  setTimeout(check, 8000)
-}
-
-function startExplain(selected) {
-  const cluster = clusters.find((c) => c.id === selected[0].cluster)
-  if (!cluster) return
-  const wordVectorOf = debug.fakeWords ? (thought, span) => fakeWordVector(span.word) : createWordSpace(thoughts)
-  const started = explainer.start({ thoughts: selected, color: theme.clusters[cluster.color], colorKey: cluster.color, clusterId: cluster.id, wordVectorOf })
-  if (!started) showToast("these thoughts have too few meaningful words to compare")
-}
-
-/** Underlines each thought's strongest linking word in the cluster color; it stays for a while (see KEY_WORD in render.js). */
-function markKeyWords(keyWords) {
-  for (const { thought, word, span, colorKey } of keyWords) thought.keyWord = { word, span, colorKey, at: Date.now() }
-  scheduleSave()
+  links.restore(board.links)
 }
 
 /**
  * A thought comes back from the model with its sentence vector and one vector per word.
- * Restored thoughts already had their sentence vector saved; they come back only for their word vectors.
+ * Restored thoughts usually had their sentence vector saved and come back only for their word vectors; ones saved by
+ * an older model come back with a new vector too, and shimmer instead of replaying the reading animation.
+ * A just-posted note plays the reading animation, then has its links checked first in line.
  */
 function onEmbedded(id, vector, words, tokens) {
-  const thought = thoughts.find((t) => t.id === id)
+  const thought = byId(id)
   if (!thought) return
   const isNew = !thought.vector
   thought.vector = vector
-  thought.wordVectors = words ?? null
-  if (isNew && tokens) effects.reading(thought, { tokens, vector, targets: closestTo(thought) }, time)
-  else effects.shimmer(thought, time)
-  if (isNew) scheduleClustering(), scheduleSave()
-  if (waitingExplain && waitingExplain.every((t) => t.wordVectors)) {
-    const selection = waitingExplain
-    waitingExplain = undefined
-    startExplain(selection)
-  }
+  if (isNew && tokens && !thought.isRestored) {
+    effects.reading(thought, { tokens, vector, targets: closestTo(thought) }, time)
+    checkingFrom.set(id, time + CHECKING_AFTER)
+    refresh()
+    links.request(id, { first: true })
+  } else effects.shimmer(thought, time)
+  if (isNew) scheduleSave()
+  scheduleRefresh()
 }
 
-/** The thoughts most like `thought`, centered the way clustering sees them (see meaning/center.js). Up to 3, most similar first. */
+/** The thoughts most like `thought`, centered the way the board is (see meaning/center.js). Up to 3, most similar first. */
 function closestTo(thought) {
   const embedded = thoughts.filter((t) => t.vector)
   if (embedded.length < 2) return []
@@ -222,28 +187,106 @@ function closestTo(thought) {
     .slice(0, 3)
 }
 
-function scheduleClustering(delay = CLUSTER_DEBOUNCE_MS) {
-  clearTimeout(clusterTimer)
-  clusterTimer = setTimeout(runClustering, delay)
+function scheduleRefresh(delay = REFRESH_DEBOUNCE_MS) {
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => refresh(), delay)
 }
 
-/** Clusters every embedded thought from scratch in the worker, then lets the tracker carry identities over. */
-async function runClustering() {
+/**
+ * Rebuilds similarities from scratch, then who pulls whom: similar pairs pull gently, except pairs the checker rejected,
+ * and linked pairs pull hard. Queues every note that still needs its links checked, oldest first.
+ */
+function refresh() {
+  clearTimeout(refreshTimer)
   const embedded = thoughts.filter((t) => t.vector)
-  const { labels, links } = await meaning.cluster(
-    embedded.map((t) => t.vector),
-    algorithm,
-    embedded.map((t) => t.cluster ?? null),
+  const center = embedded.length ? sentenceCenter(embedded.map((t) => t.vector)) : undefined
+  const vectors = new Map(embedded.map((t) => [t.id, centered(t.vector, center)]))
+  const pairs = new Map()
+  const gentle = []
+  for (let i = 0; i < embedded.length; i++)
+    for (let j = i + 1; j < embedded.length; j++) {
+      const sim = dotProduct(vectors.get(embedded[i].id), vectors.get(embedded[j].id))
+      pairs.set(pairKey(embedded[i].id, embedded[j].id), sim)
+      if (sim > SIMILARITY.from && links.gradeOf(embedded[i].id, embedded[j].id) !== 0) gentle.push([i, j, sim])
+    }
+  similarity = { vectors, pairs, sorted: [...pairs.values()].sort((a, b) => a - b) }
+  setNeighbors(embedded, gentle)
+  updateLinks()
+  for (const t of [...embedded].sort((a, b) => a.id - b.id)) if (!links.isChecked(t.id)) links.request(t.id)
+}
+
+/** A note's candidates: its most similar earlier notes. Undefined until the note and the board's similarities are ready. */
+function candidatesFor(id) {
+  const thought = byId(id)
+  if (!thought?.vector || !similarity.vectors.has(id)) return
+  return thoughts
+    .filter((t) => t.id < id && similarity.vectors.has(t.id))
+    .map((t) => ({ id: t.id, text: t.text, sim: similarity.pairs.get(pairKey(id, t.id)) ?? 0 }))
+    .sort((a, b) => b.sim - a.sim)
+    .slice(0, LINKS.candidates)
+}
+
+/** Share of the board's pairs that are less similar than this one: 0.94 means closer than 94% of pairs. */
+function strengthOf(a, b) {
+  const sim = similarity.pairs.get(pairKey(a, b))
+  const s = similarity.sorted
+  if (sim === undefined || !s.length) return 0
+  let lo = 0
+  let hi = s.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (s[mid] < sim) lo = mid + 1
+    else hi = mid
+  }
+  return lo / s.length
+}
+
+/**
+ * Which threads to show. A checked note links to its best approved earlier notes, clearly related first.
+ * A note not checked yet shows its closest earlier notes as tentative, dotted threads, so the board reads even with no
+ * checker; once checked they firm up or fade.
+ */
+function updateLinks() {
+  const wanted = new Map()
+  for (const t of thoughts) {
+    if (!similarity.vectors.has(t.id)) continue
+    const earlier = thoughts
+      .filter((o) => o.id < t.id && similarity.vectors.has(o.id))
+      .map((o) => ({ o, sim: similarity.pairs.get(pairKey(t.id, o.id)) ?? 0, grade: links.gradeOf(t.id, o.id) }))
+    if (links.isChecked(t.id)) {
+      for (const { o, grade } of earlier
+        .filter((c) => c.grade >= 1)
+        .sort((a, b) => b.grade - a.grade || b.sim - a.sim)
+        .slice(0, LINKS.perNote))
+        wanted.set(pairKey(t.id, o.id), { a: t, b: o, grade, tentative: false })
+    } else if (!links.isWaiting(t.id) || !checkingFrom.has(t.id)) {
+      for (const { o } of earlier
+        .filter((c) => c.sim >= LINKS.tentativeMin)
+        .sort((a, b) => b.sim - a.sim)
+        .slice(0, LINKS.perNote))
+        if (!wanted.has(pairKey(t.id, o.id))) wanted.set(pairKey(t.id, o.id), { a: t, b: o, grade: 1, tentative: true })
+    }
+  }
+  for (const [key, link] of wanted) {
+    const existing = drawn.get(key)
+    drawn.set(key, { ...link, strength: strengthOf(link.a.id, link.b.id), alpha: existing?.alpha ?? 0, target: 1 })
+  }
+  for (const [key, link] of drawn) if (!wanted.has(key)) link.target = 0
+  setLinked(
+    thoughts,
+    [...wanted.values()].map(({ a, b, grade }) => ({ a, b, grade })),
   )
-  setNeighbors(embedded, links)
-  for (const t of embedded) if (!thoughts.includes(t)) unlinkNeighbors(t, thoughts)
-  const present = embedded.map((t, i) => [t, labels[i]]).filter(([t]) => thoughts.includes(t))
-  tracker.apply(
-    present.map(([t]) => t),
-    present.map(([, label]) => label),
-    time,
-  )
-  namer.update(clusters.filter((c) => !c.dyingAt))
+}
+
+/** A note's grades are in: its threads firm up or fade, and each new link plays a note, a little apart. */
+function onChecked(id) {
+  const before = new Set([...drawn].filter(([, l]) => l.target === 1 && !l.tentative).map(([key]) => key))
+  checkingFrom.delete(id)
+  refresh()
+  const added = [...drawn].filter(([key, l]) => l.target === 1 && !l.tentative && !before.has(key) && (l.a.id === id || l.b.id === id))
+  const thought = byId(id)
+  if (thought && checkingFrom.size === 0) added.forEach((_, i) => setTimeout(() => sound.linkPick(camera.toScreenX(thought.x), i), i * 140))
+  scheduleSave()
 }
 
 function scheduleSave() {
@@ -251,44 +294,33 @@ function scheduleSave() {
   saveTimer = setTimeout(save, SAVE_DEBOUNCE_MS)
 }
 
-/** Saves the view the user chose, not the one an explanation is showing. */
+/** Saves the view the user chose, not the zoomed view of a focused note. */
 function save() {
-  saveBoard(thoughts, explainer.restingCamera ?? camera)
+  saveBoard(thoughts, savedCamera ?? camera, links.snapshot())
 }
 
-function namingSettings() {
+function checkerSettings() {
   try {
-    return { key: localStorage.getItem(NAMING_KEYS.key) ?? "", isOn: localStorage.getItem(NAMING_KEYS.isOn) !== "off" }
+    const stored = localStorage.getItem(CHECKER_KEYS.checker)
+    const checker = stored === "off" ? null : stored in CHECKERS ? stored : "groq"
+    return { checker, key: checker ? (localStorage.getItem(CHECKER_KEYS.keys[checker]) ?? "") : "", isOn: Boolean(checker) }
   } catch {
-    return { key: "", isOn: false }
+    return { checker: "groq", key: "", isOn: true }
   }
 }
 
-/** A cluster's notes for naming, most typical first: closest to the cluster's average meaning, so outliers come last. */
-function notesOf(cluster) {
-  const members = thoughts.filter((t) => cluster.members.has(t.id) && t.vector)
-  if (!members.length) return []
-  const center = sentenceCenter(thoughts.filter((t) => t.vector).map((t) => t.vector))
-  const vectors = members.map((t) => centered(t.vector, center))
-  const middle = new Float32Array(vectors[0].length)
-  for (const v of vectors) for (let k = 0; k < v.length; k++) middle[k] += v[k]
-  return members
-    .map((t, i) => ({ text: t.text, score: dotProduct(vectors[i], middle) }))
-    .sort((a, b) => b.score - a.score)
-    .map((m) => m.text)
-}
-
-function measureLabel(name) {
-  ctx.font = LABEL_FONT
-  return ctx.measureText(name.toUpperCase()).width + name.length * 1.2 + 14
+async function updateCheckerReady() {
+  const { checker, key, isOn } = checkerSettings()
+  checkerReady = Boolean(isOn && checker && (await keyFor(checker, key)))
+  links.resume()
 }
 
 function similarities() {
   const rows = []
-  const embedded = thoughts.filter((t) => t.vector)
-  for (let i = 0; i < embedded.length; i++)
-    for (let j = i + 1; j < embedded.length; j++)
-      rows.push({ similarity: +dotProduct(embedded[i].vector, embedded[j].vector).toFixed(3), a: embedded[i].text.slice(0, 40), b: embedded[j].text.slice(0, 40) })
+  for (const [key, sim] of similarity.pairs) {
+    const [a, b] = key.split("-").map(Number)
+    rows.push({ similarity: +sim.toFixed(3), grade: links.gradeOf(a, b), a: byId(a)?.text.slice(0, 40), b: byId(b)?.text.slice(0, 40) })
+  }
   return rows.sort((x, y) => y.similarity - x.similarity)
 }
 
@@ -306,10 +338,8 @@ function start(now) {
       time += dt
       step(dt)
     }
-    render(ctx, { ...view, camera, pointer, theme, thoughts, clusters, threads, time, focus: explainer.focus, effects })
-    explainer.draw(ctx, theme, pointer)
+    draw()
     placeComposer()
-    placeEmbedPill()
     if (now - windowStart > 500) {
       showStats((frames * 1000) / (now - windowStart), worst)
       frames = 0
@@ -320,9 +350,27 @@ function start(now) {
   })
 }
 
+function draw() {
+  const focusId = pinned ?? hovered
+  const focusThought = focusId && byId(focusId)
+  const ids = new Set(focusThought ? [focusId, ...linkedTo(focusId)] : [])
+  const focus = focusThought ? { id: focusId, ids, amount: focusAmount, thought: focusThought, isChecked: links.isChecked(focusId) || !checkerReady } : focusAmount > 0.01 ? { id: null, ids, amount: focusAmount } : undefined
+  const checking = [...checkingFrom]
+    .filter(([id, from]) => time >= from && links.isWaiting(id) && byId(id))
+    .map(([id, from]) => ({ from: byId(id), to: (candidatesFor(id) ?? []).map((c) => byId(c.id)).filter(Boolean), at: from }))
+  const outline = focusOutline && focusOutline.alpha > 0.01 ? focusOutline : undefined
+  render(ctx, { ...view, camera, pointer, theme, thoughts, links: [...drawn.values()], checking, focus, outline, effects, time })
+}
+
+/** The notes a thread from `id` currently leads to. */
+function linkedTo(id) {
+  const out = []
+  for (const l of drawn.values()) if (l.target === 1 && (l.a.id === id || l.b.id === id)) out.push(l.a.id === id ? l.b.id : l.a.id)
+  return out
+}
+
 function step(dt) {
   camera.update(dt)
-  explainer.update(dt)
   effects.update(time, thoughts, camera)
 
   const sinceMove = performance.now() - pointer.movedAt
@@ -334,76 +382,75 @@ function step(dt) {
   const follow = approach(22, dt)
   pointer.x += (pointer.targetX - pointer.x) * follow
   pointer.y += (pointer.targetY - pointer.y) * follow
-  const isSteering = pointer.isInside && gesture.mode !== "pan" && gesture.mode !== "drag" && !explainer.isActive
+  const isSteering = pointer.isInside && gesture.mode !== "pan" && gesture.mode !== "drag"
   pointer.presence += ((isSteering ? 1 : 0) - pointer.presence) * approach(6, dt)
 
-  const hoveredCard = pointer.isInside && gesture.mode === "idle" && !explainer.isActive ? cardAt(pointer.x, pointer.y) : undefined
-  for (const t of thoughts) t.isHovered = t === hoveredCard || t.isDragging
-  updateClusterHover(hoveredCard, dt)
+  const hoveredCard = pointer.isInside && gesture.mode === "idle" ? cardAt(pointer.x, pointer.y) : undefined
+  hovered = hoveredCard?.id ?? null
+  for (const t of thoughts) {
+    t.isHovered = t === hoveredCard || t.isDragging
+    t.isSelected = t.id === pinned
+  }
   setCursor(gesture.mode === "pan" || gesture.mode === "drag" ? "grabbing" : hoveredCard ? "pointer" : "")
 
   stepThoughts(thoughts, pointer, camera, dt, time)
 
-  tracker.prune(time, LABEL_FADE_SECONDS / 2)
-  for (const cluster of clusters) {
-    const members = thoughts.filter((t) => t.cluster === cluster.id)
-    if (members.length) cluster.outline.update(members, placeLabel(cluster, members))
-    cluster.labelAlpha = cluster.dyingAt
-      ? Math.max(0, 1 - (time - cluster.dyingAt) / (LABEL_FADE_SECONDS / 2))
-      : easeOutCubic(Math.min(1, (time - cluster.bornAt) / LABEL_FADE_SECONDS))
+  for (const [key, l] of drawn) {
+    l.alpha += (l.target - l.alpha) * approach(l.target ? LINK_FADE.in : LINK_FADE.out, dt)
+    if (!l.target && l.alpha < 0.01) drawn.delete(key)
   }
-
-  for (const thread of threads) {
-    const isShown = thread.a.isSelected && thread.b.isSelected && thread.a.cluster && thread.a.cluster === thread.b.cluster
-    thread.progress = isShown ? Math.min(1, thread.progress + dt / 1.2) : Math.max(0, thread.progress - dt / 0.35)
-  }
+  stepFocus(dt)
 }
 
-/**
- * The title sits centered above the cluster's top card. It is drawn at a fixed screen size,
- * so its world rect (for the outline to enclose) grows as the view zooms out, up to the size it has at half zoom.
- */
-function placeLabel(cluster, members) {
-  let top = Infinity
-  let sum = 0
-  for (const t of members) {
-    top = Math.min(top, t.calmY - t.h / 2)
-    sum += t.calmX
+/** Focus fades in and out, and its hand-drawn loop is redrawn from the start whenever the focused group changes. */
+function stepFocus(dt) {
+  const focusId = pinned ?? hovered
+  focusAmount += ((focusId ? 1 : 0) - focusAmount) * approach(8, dt)
+  const group = focusId ? [focusId, ...linkedTo(focusId)].map(byId).filter(Boolean) : []
+  const key = group.length > 1 ? group.map((t) => t.id).sort((a, b) => a - b).join(",") : ""
+  if (key && key !== focusOutline?.key) {
+    const shape = focusOutline?.shape ?? createOutline(7)
+    shape.reseed()
+    focusOutline = { key, shape, progress: 0, alpha: focusOutline?.alpha ?? 0 }
   }
-  const perPixel = 1 / Math.max(camera.scale, 0.5)
-  cluster.labelX = sum / members.length
-  cluster.labelY = top - LABEL_GAP * perPixel
-  return { x: cluster.labelX, y: cluster.labelY, w: cluster.labelWidth * perPixel, h: 12 * perPixel }
+  if (!focusOutline) return
+  const isShown = key === focusOutline.key
+  focusOutline.alpha += ((isShown ? 1 : 0) - focusOutline.alpha) * approach(isShown ? 6 : 5, dt)
+  if (isShown) {
+    focusOutline.progress = Math.min(1, focusOutline.progress + dt / OUTLINE_DRAW_SECONDS)
+    focusOutline.shape.update(group)
+  } else if (focusOutline.alpha < 0.01) focusOutline = undefined
 }
 
-function updateClusterHover(hoveredCard, dt) {
-  const wx = camera.toWorldX(pointer.x)
-  const wy = camera.toWorldY(pointer.y)
-  const now = performance.now()
-  const canHover = pointer.isInside && (gesture.mode === "idle" || gesture.mode === "press") && !explainer.isActive
-  let hovered = hoveredCard?.cluster ? clusters.find((c) => c.id === hoveredCard.cluster) : undefined
-  if (!hovered && canHover) hovered = clusters.find((c) => !c.dyingAt && c.outline.count && c.outline.contains(wx, wy))
+/** Focuses a note: it and its linked notes stay bright, the rest dims, and the camera eases in to fit them. */
+function pin(card) {
+  if (!card) return
+  if (!pinned) savedCamera = { x: camera.x, y: camera.y, scale: camera.scale }
+  const previous = pinned && pinned !== card.id && byId(pinned)
+  if (previous) setExpanded(previous, false)
+  pinned = card.id
+  if (isTruncated(card)) setExpanded(card, true)
+  effects.puff(card, theme.ink, time)
+  sound.select(camera.toScreenX(card.x))
+  const group = [card, ...linkedTo(card.id).map(byId).filter(Boolean)]
+  const minX = Math.min(...group.map((t) => t.homeX - t.w / 2)) - ZOOM.margin
+  const maxX = Math.max(...group.map((t) => t.homeX + t.w / 2)) + ZOOM.margin
+  const minY = Math.min(...group.map((t) => t.homeY - t.h / 2)) - ZOOM.margin
+  const maxY = Math.max(...group.map((t) => t.homeY + t.h / 2)) + ZOOM.margin
+  const scale = clamp(Math.min(view.width / (maxX - minX), (view.height - 100) / (maxY - minY)), ZOOM.min, ZOOM.max)
+  camera.centerOn((minX + maxX) / 2, (minY + maxY) / 2, view.width, view.height, scale)
+}
 
-  for (const cluster of clusters) {
-    const isInside = cluster === hovered
-    if (isInside) cluster.leftAt = 0
-    else if (cluster.isHovered && !cluster.leftAt) cluster.leftAt = now
-    const isHovered = isInside || (cluster.isHovered && now - cluster.leftAt < HOVER_GRACE_MS)
-
-    if (isHovered && !cluster.isHovered && cluster.outlineAlpha < 0.05) {
-      cluster.outline.reseed()
-      cluster.reveal = 0
-    }
-    cluster.isHovered = isHovered
-    if (isHovered) {
-      cluster.reveal = Math.min(1, cluster.reveal + dt / OUTLINE_DRAW_SECONDS)
-      cluster.outlineAlpha += (1 - cluster.outlineAlpha) * approach(10, dt)
-    }
-    if (!isHovered) {
-      cluster.outlineAlpha += (0 - cluster.outlineAlpha) * approach(5, dt)
-      if (cluster.outlineAlpha < 0.01) cluster.reveal = 0
-    }
-    cluster.hover += ((isHovered ? 1 : 0) - cluster.hover) * approach(10, dt)
+/** Unfocuses, and eases back to where the view was before. */
+function unpin() {
+  if (!pinned) return
+  const card = byId(pinned)
+  if (card) setExpanded(card, false)
+  pinned = null
+  if (savedCamera) {
+    const { x, y, scale } = savedCamera
+    camera.centerOn((view.width / 2 - x) / scale, (view.height / 2 - y) / scale, view.width, view.height, scale)
+    savedCamera = undefined
   }
 }
 
@@ -429,10 +476,6 @@ function bindEvents() {
 
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return
-    if (explainer.isActive) {
-      if (!(explainer.isHolding && explainer.contains(e.clientX, e.clientY))) explainer.skip()
-      return
-    }
     canvas.setPointerCapture(e.pointerId)
     camera.stop()
     gesture.mode = "press"
@@ -456,6 +499,7 @@ function bindEvents() {
       if (gesture.card) moveToTop(gesture.card), (gesture.card.isPressed = false)
     }
     if (gesture.mode === "pan") {
+      savedCamera = undefined
       camera.panBy(dx, dy)
       gesture.samples.push({ t: e.timeStamp, x: e.clientX, y: e.clientY })
       while (gesture.samples.length > 2 && e.timeStamp - gesture.samples[0].t > 90) gesture.samples.shift()
@@ -480,9 +524,9 @@ function bindEvents() {
     }
     if (mode !== "press") return
     if (card && gesture.isOnExpand) return setExpanded(card, !card.isExpanded)
-    if (card) return toggleSelected(card)
+    if (card) return pinned === card.id ? unpin() : pin(card)
     if (composerAnchor && composerInput.value.trim()) return commitComposer()
-    if (thoughts.some((t) => t.isSelected)) return clearSelection()
+    if (pinned) return unpin()
     sound.addClick(e.clientX)
     openComposer(e.clientX, e.clientY)
   })
@@ -496,7 +540,7 @@ function bindEvents() {
     "wheel",
     (e) => {
       e.preventDefault()
-      if (explainer.isActive) return
+      savedCamera = undefined
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.height : 1
       const dy = e.deltaY * unit
       camera.zoomAt(e.clientX, e.clientY, Math.exp(-dy * (e.ctrlKey ? 0.012 : 0.0016)))
@@ -520,25 +564,22 @@ function bindEvents() {
   addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return
     if (e.key === "?") return helpDialog.showModal()
-    if (e.key === "0") camera.centerOn(0, 0, view.width, view.height, 1)
+    if (e.key === "0") (savedCamera = undefined), camera.centerOn(0, 0, view.width, view.height, 1)
     if (e.key === "Escape") {
-      const expanded = thoughts.filter((t) => t.isExpanded)
-      if (explainer.isActive) explainer.skip()
-      else if (expanded.length) for (const t of expanded) setExpanded(t, false)
-      else clearSelection()
+      const expanded = thoughts.filter((t) => t.isExpanded && t.id !== pinned)
+      if (pinned) unpin()
+      else for (const t of expanded) setExpanded(t, false)
     }
-    if (e.key === "e") explainSelection()
-    if (e.key === "Backspace" || e.key === "Delete") removeThoughts(thoughts.filter((t) => t.isSelected))
-  })
-
-  algorithmButton.addEventListener("click", () => {
-    algorithm = algorithm === "agglomerative" ? "hdbscan" : "agglomerative"
-    algorithmButton.textContent = algorithm
-    scheduleClustering(0)
+    if ((e.key === "Backspace" || e.key === "Delete") && pinned) {
+      const doomed = byId(pinned)
+      unpin()
+      removeThoughts([doomed])
+    }
   })
 
   clearButton.addEventListener("click", () => {
     if (!confirm("Clear every thought from this board? This cannot be undone.")) return
+    unpin()
     removeThoughts([...thoughts])
   })
 
@@ -562,31 +603,58 @@ function bindEvents() {
     } catch {}
   })
 
-  embedPill.addEventListener("click", explainSelection)
-
   document.querySelector("#help-button").addEventListener("click", () => helpDialog.showModal())
   helpDialog.addEventListener("keydown", (e) => e.stopPropagation())
 
   composerInput.addEventListener("input", () => (composerGhost.hidden = composerInput.value.length > 0))
 
-  const namesDialog = document.querySelector("#names")
-  const namesForm = namesDialog.querySelector("form")
-  document.querySelector("#names-button").addEventListener("click", () => {
-    const { key, isOn } = namingSettings()
-    namesForm.elements.key.value = key
-    namesForm.elements.isOn.checked = isOn
-    namesDialog.showModal()
+  bindLinksDialog()
+}
+
+/** The links settings: which checker (or none), and its key. Each checker keeps its own key. */
+function bindLinksDialog() {
+  const dialog = document.querySelector("#links")
+  const form = dialog.querySelector("form")
+  const keyRow = dialog.querySelector("#key-row")
+  const keyLabel = dialog.querySelector("#key-label")
+  const keyLink = dialog.querySelector("#key-link")
+  const drafts = {}
+  let shown = "groq"
+  const show = async (checker) => {
+    if (shown in CHECKERS) drafts[shown] = form.elements.key.value
+    shown = checker
+    form.elements.checker.value = checker
+    keyRow.hidden = !(checker in CHECKERS)
+    if (!(checker in CHECKERS)) return
+    form.elements.key.value = drafts[checker] ?? ""
+    keyLabel.textContent = `${CHECKERS[checker].label} API key`
+    keyLink.href = CHECKERS[checker].link
+    keyLink.textContent = `Get one from ${CHECKERS[checker].label} ↗`
+    const fromEnv = !drafts[checker] && (await keyFor(checker, ""))
+    form.elements.key.placeholder = fromEnv ? `using ${CHECKERS[checker].envKey} from .env` : "paste your key"
+  }
+  document.querySelector("#links-button").addEventListener("click", () => {
+    const { checker } = checkerSettings()
+    for (const name of Object.keys(CHECKERS)) {
+      try {
+        drafts[name] = localStorage.getItem(CHECKER_KEYS.keys[name]) ?? ""
+      } catch {}
+    }
+    shown = checker ?? "off"
+    show(checker ?? "off")
+    dialog.showModal()
   })
-  namesDialog.addEventListener("close", () => {
-    if (namesDialog.returnValue !== "save") return
+  for (const radio of form.elements.checker) radio.addEventListener("change", () => show(radio.value))
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue !== "save") return
+    if (shown in CHECKERS) drafts[shown] = form.elements.key.value
     try {
-      localStorage.setItem(NAMING_KEYS.key, namesForm.elements.key.value.trim())
-      localStorage.setItem(NAMING_KEYS.isOn, namesForm.elements.isOn.checked ? "on" : "off")
+      localStorage.setItem(CHECKER_KEYS.checker, shown)
+      for (const [name, key] of Object.entries(drafts)) localStorage.setItem(CHECKER_KEYS.keys[name], key.trim())
     } catch {}
-    namer.update(clusters.filter((c) => !c.dyingAt))
-    namer.flush()
+    updateCheckerReady().then(() => refresh())
   })
-  namesDialog.addEventListener("keydown", (e) => e.stopPropagation())
+  dialog.addEventListener("keydown", (e) => e.stopPropagation())
 }
 
 let toastTimer
@@ -644,7 +712,7 @@ function closeComposer({ animate = false } = {}) {
 function commitComposer() {
   const text = composerInput.value.trim()
   if (!text || !composerAnchor) return closeComposer()
-  const thought = createThought({ text, x: 0, y: 0 })
+  const thought = createThought({ text, x: 0, y: 0, createdAt: Date.now() })
   thought.homeX = composerAnchor.x + thought.w / 2 - CARD.padX
   thought.homeY = composerAnchor.y - (CARD.padY - (CARD.line - CARD.fontSize) / 2) + thought.h / 2
   thought.appear = 0.55
@@ -662,9 +730,11 @@ function removeThoughts(doomed) {
   for (const t of doomed) {
     unlinkNeighbors(t, thoughts)
     thoughts.splice(thoughts.indexOf(t), 1)
+    links.forget(t.id)
+    checkingFrom.delete(t.id)
   }
-  for (let i = threads.length - 1; i >= 0; i--) if (!thoughts.includes(threads[i].a) || !thoughts.includes(threads[i].b)) threads.splice(i, 1)
-  scheduleClustering(300)
+  for (const [key, l] of drawn) if (!thoughts.includes(l.a) || !thoughts.includes(l.b)) drawn.delete(key)
+  refresh()
   scheduleSave()
 }
 
@@ -697,40 +767,6 @@ function placeComposer() {
     if (span.style.transform !== style) span.style.transform = style
     span.style.opacity = eased.toFixed(3)
   }
-}
-
-/** The embed pill floats just above the selection whenever 2+ thoughts in one cluster are selected. */
-function placeEmbedPill() {
-  const selected = thoughts.filter((t) => t.isSelected)
-  const cluster = selected[0]?.cluster
-  const isReady = selected.length >= 2 && cluster && selected.every((t) => t.cluster === cluster) && !explainer.isActive
-  if (!isReady) return void (embedPill.dataset.shown !== undefined && delete embedPill.dataset.shown)
-  let top = Infinity
-  let left = Infinity
-  let right = -Infinity
-  for (const t of selected) {
-    top = Math.min(top, camera.toScreenY(t.y - t.h / 2))
-    left = Math.min(left, camera.toScreenX(t.x - t.w / 2))
-    right = Math.max(right, camera.toScreenX(t.x + t.w / 2))
-  }
-  const width = embedPill.offsetWidth
-  const x = Math.round(Math.min(view.width - width - 12, Math.max(12, (left + right) / 2 - width / 2)))
-  const y = Math.round(Math.max(56, top - 40))
-  const transform = `translate3d(${x}px, ${y}px, 0)`
-  if (embedPill.style.transform !== transform) embedPill.style.transform = transform
-  if (embedPill.dataset.shown === undefined) embedPill.dataset.shown = ""
-}
-
-function toggleSelected(card) {
-  card.isSelected = !card.isSelected
-  if (!card.isSelected) return
-  const cluster = clusters.find((c) => c.id === card.cluster)
-  effects.puff(card, cluster ? theme.clusters[cluster.color] : theme.ink, time)
-  sound.select(camera.toScreenX(card.x))
-}
-
-function clearSelection() {
-  for (const t of thoughts) t.isSelected = false
 }
 
 function moveToTop(card) {
@@ -778,9 +814,11 @@ function setCursor(next) {
 
 function showStats(fps, worst) {
   const zoom = camera.scale >= 10 ? camera.scale.toFixed(0) : camera.scale.toFixed(2)
-  const living = clusters.filter((c) => !c.dyingAt).length
-  const loose = thoughts.filter((t) => t.vector && !t.cluster).length
-  const waiting = thoughts.filter((t) => !t.vector).length
+  const shownLinks = [...drawn.values()].filter((l) => l.target === 1)
+  const confirmed = shownLinks.filter((l) => !l.tentative).length
+  const waiting = thoughts.filter((t) => links.isWaiting(t.id)).length
+  const embedding = thoughts.filter((t) => !t.vector).length
+  const { checker } = checkerSettings()
   const modelText = {
     loading: "model loading",
     downloading: `model downloading ${Math.round((model.progress ?? 0) * 100)}%`,
@@ -790,8 +828,10 @@ function showStats(fps, worst) {
   const parts = [
     `<span ${worst > 24 ? "data-warn" : ""}>${Math.round(fps)} fps · worst frame ${worst.toFixed(1)}ms</span>`,
     `zoom ${zoom}x`,
-    `${thoughts.length} thoughts · ${living} clusters · ${loose} loose`,
-    waiting ? `${waiting} embedding` : "",
+    `${thoughts.length} thoughts · ${confirmed} links`,
+    waiting && checkerReady ? `${waiting} checking` : "",
+    !checkerReady ? `links unchecked${checker ? ": add a key in links" : ""}` : "",
+    embedding ? `${embedding} embedding` : "",
     modelText ? `<span data-warn>${modelText}</span>` : "",
   ]
   stats.innerHTML = parts.filter(Boolean).join(" · ")

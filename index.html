@@ -207,33 +207,6 @@
           display: none;
         }
       }
-      .embed-pill {
-        position: fixed;
-        top: 0;
-        left: 0;
-        display: flex;
-        gap: 6px;
-        align-items: center;
-        color: var(--ink);
-        background: var(--bg);
-        border-color: var(--ink-3);
-        border-radius: 999px;
-        padding: 4px 10px;
-        opacity: 0;
-        pointer-events: none;
-        will-change: transform, opacity;
-        transition:
-          opacity 180ms,
-          border-color 120ms;
-        & kbd {
-          font: inherit;
-          color: var(--ink-3);
-        }
-        &[data-shown] {
-          opacity: 1;
-          pointer-events: auto;
-        }
-      }
       dialog {
         width: min(420px, calc(100vw - 48px));
         padding: 20px;
@@ -287,8 +260,30 @@
             border-color: var(--ink-2);
           }
         }
-        & input[type="checkbox"] {
+        & input[type="checkbox"],
+        & input[type="radio"] {
           accent-color: var(--hot);
+        }
+        & .providers {
+          display: flex;
+          gap: 16px;
+          margin-bottom: 12px;
+          & label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 0;
+          }
+        }
+        & p.hint {
+          margin: -6px 0 12px;
+          font-size: 11px;
+        }
+        & a {
+          color: var(--ink-2);
+          &:hover {
+            color: var(--ink);
+          }
         }
         & .actions {
           display: flex;
@@ -320,8 +315,7 @@
     <canvas id="board"></canvas>
     <div class="title">thought <b>·</b> drifts</div>
     <div class="bar">
-      <button id="algorithm" title="Clustering algorithm">agglomerative</button>
-      <button id="names-button" title="Name clusters with an LLM">names</button>
+      <button id="links-button" title="How links are checked">links</button>
       <button id="clear">clear</button>
       <span class="divider"></span>
       <!-- Icons from Lucide (https://lucide.dev, ISC license), v1.77.0 -->
@@ -338,15 +332,26 @@
       </button>
     </div>
     <div class="toast" id="toast"></div>
-    <dialog id="names">
+    <dialog id="links">
       <form method="dialog">
-        <h2>Cluster names</h2>
-        <p>Names clusters with Cohere. Only the notes of clusters being named are sent, and only when a cluster forms or changes a lot. The key stays in this browser.</p>
-        <label>
-          Cohere API key
-          <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="paste your key" />
-        </label>
-        <label class="check"><input name="isOn" type="checkbox" checked /> Name clusters with Cohere</label>
+        <h2>Links</h2>
+        <p>
+          Each new note is compared with your other notes by meaning, right here in the browser. An LLM then checks its 20 closest notes and keeps
+          only the ones that are really related. Only those notes' text is sent, once per new note. Keys stay in this browser.
+        </p>
+        <div class="providers" role="radiogroup" aria-label="Checker">
+          <label><input type="radio" name="checker" value="groq" checked /> Groq</label>
+          <label><input type="radio" name="checker" value="cohere" /> Cohere</label>
+          <label><input type="radio" name="checker" value="off" /> Off</label>
+        </div>
+        <div id="key-row">
+          <label>
+            <span id="key-label">Groq API key</span>
+            <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="paste your key" />
+          </label>
+          <p class="hint">No key yet? <a id="key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Get one from Groq ↗</a></p>
+        </div>
+        <p class="hint">Off: links come from meaning alone and show as dotted, unchecked threads.</p>
         <div class="actions">
           <button value="cancel">cancel</button>
           <button value="save">save</button>
@@ -358,32 +363,37 @@
       <span class="ghost" id="composer-ghost" aria-hidden="true"></span>
       <span class="line" id="composer-line" aria-hidden="true"></span>
     </div>
-    <button class="embed-pill" id="embed" title="Explain how the selected thoughts connect (e)">embed <kbd>e</kbd></button>
     <dialog id="help">
       <form method="dialog">
         <h2>How it works</h2>
         <section>
           <h3>Thinking</h3>
-          <p>Placeholder: what the board is for and how to add a thought.</p>
+          <p>Click anywhere and type a thought; press Enter to post it. Every thought is turned into numbers that capture its meaning, right in your browser.</p>
         </section>
         <section>
-          <h3>Clusters</h3>
-          <p>Placeholder: how thoughts drift together, how clusters form and get their names.</p>
+          <h3>Threads</h3>
+          <p>
+            A new thought reaches out to its 20 closest thoughts by meaning, and an LLM keeps the ones that are really related. Those become threads:
+            thicker for clearly related, thinner for loosely related. Linked thoughts drift together; unrelated ones stay apart.
+          </p>
         </section>
         <section>
-          <h3>Embed</h3>
-          <p>Placeholder: what the word grid shows and how to read it.</p>
+          <h3>Focus</h3>
+          <p>
+            Hover a thought to see its threads, or click it to zoom in. Each thread shows how close the two are: "94" means closer than 94% of the
+            pairs on your board.
+          </p>
         </section>
         <section>
           <h3>Controls</h3>
-          <p>Placeholder: click, drag, scroll, select, delete, expand, shortcuts.</p>
+          <p>Drag a card to move it, drag empty space to pan, scroll to zoom. Esc zooms back out, Delete removes the focused thought, 0 resets the view.</p>
         </section>
         <div class="actions"><button value="close">close</button></div>
       </form>
     </dialog>
     <div class="hud">
       <span id="stats"></span>
-      <span>click to think · select 2+ in a cluster, then embed (e) · delete removes selected · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
+      <span>click to think · click a thought to focus · esc to zoom out · delete removes the focused one · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
     </div>
     <script type="module" src="./src/main.js"></script>
   </body>

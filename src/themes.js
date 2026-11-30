@@ -16,7 +16,7 @@ export const THEMES = {
     clusterInk: true,
     cardMark: "none",
     grid: false,
-    clusters: { mint: "#1f8a5c", blue: "#2f62d6", amber: "#b7791f", violet: "#7b4fd6" },
+    clusters: { mint: "#1f8a5c", blue: "#2f62d6", amber: "#b7791f", violet: "#7b4fd6", rose: "#c2417a", cyan: "#0e8a9c" },
   },
   lattice: {
     name: "lattice",
@@ -31,6 +31,6 @@ export const THEMES = {
     clusterInk: true,
     cardMark: "bar",
     grid: true,
-    clusters: { mint: "#4fd1a0", blue: "#5b9dff", amber: "#f5b942", violet: "#a78bfa" },
+    clusters: { mint: "#4fd1a0", blue: "#5b9dff", amber: "#f5b942", violet: "#a78bfa", rose: "#f472b6", cyan: "#38d3e0" },
   },
 }

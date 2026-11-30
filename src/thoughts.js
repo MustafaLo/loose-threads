@@ -1,7 +1,10 @@
 import { approach, clamp, mulberry32 } from "./motion.js"
 
-/** `maxLines` is how many lines a collapsed card shows; a longer card adds a `footer` strip for its "+N lines" note and expand icon. */
-export const CARD = { fontSize: 12, line: 18, padX: 12, padY: 10, maxTextWidth: 208, radius: 5, gap: 18, maxLines: 3, footer: 10 }
+/**
+ * `maxLines` is how many lines a collapsed card shows. Every card has a `footer` strip for its date; a longer card also
+ * puts its "+N lines" note and expand icon there.
+ */
+export const CARD = { fontSize: 12, line: 18, padX: 12, padY: 10, maxTextWidth: 208, radius: 5, gap: 18, maxLines: 3, footer: 12 }
 /** The expand icon in a long card's bottom-right corner: drawn `size` wide, centered `inset` from the right edge and `lift` up from the bottom. */
 export const EXPAND_ICON = { size: 8, inset: 11, lift: 10, hit: 8 }
 
@@ -20,10 +23,12 @@ const SIZE = { hover: 1.04, pressed: 0.96, stiffness: 320, damping: 22 }
 const GROW = { stiffness: 180, damping: 26.8, maxStep: 1 / 120 }
 const SEPARATION_RATE = 5
 /**
- * Force layout, in world units per second. Every similar pair pulls together, each cluster gathers toward its middle,
- * and different clusters push apart so they read as separate islands. Speed is capped so moves read as drifting.
+ * Force layout, in world units per second. Similar notes pull together gently (`pull`); linked notes pull hard
+ * (`linkPull`, by grade), so a note sits with what it is checked to relate to; pairs the checker rejected do not pull at
+ * all. Every note pushes nearby notes away (`push` within `pushRadius`) so the board spreads out instead of piling up.
+ * Speed is capped so moves read as drifting.
  */
-const LAYOUT = { pull: 0.5, gather: 0.22, gatherRoom: 95, islandRadius: 460, islandPush: 0.9, maxSpeed: 70, inertia: 2.5 }
+const LAYOUT = { pull: 0.16, linkPull: { 1: 0.5, 2: 0.9 }, push: 0.32, pushRadius: 330, maxSpeed: 70, inertia: 2.5 }
 /** Centered similarity (see meaning/worker.js) below `from` does not pull; at `full` and above it pulls at full strength. */
 export const SIMILARITY = { from: 0.04, full: 0.3 }
 
@@ -33,7 +38,7 @@ export function createThoughtFactory(charWidth) {
   let nextId = 1
   const maxChars = Math.floor(CARD.maxTextWidth / charWidth)
 
-  return function createThought({ id, text, x, y, cluster = null, born = 0 }) {
+  return function createThought({ id, text, x, y, createdAt = null, born = 0 }) {
     if (id) nextId = Math.max(nextId, id + 1)
     const lines = wrap(text, maxChars)
     const longest = Math.max(...lines.map((line) => line.length))
@@ -49,7 +54,7 @@ export function createThoughtFactory(charWidth) {
       hVel: 0,
       isExpanded: false,
       charWidth,
-      cluster,
+      createdAt,
       homeX: x,
       homeY: y,
       x,
@@ -74,6 +79,7 @@ export function createThoughtFactory(charWidth) {
       },
       vector: null,
       neighbors: [],
+      linked: [],
       forceX: 0,
       forceY: 0,
       flowX: 0,
@@ -240,7 +246,7 @@ export function expandIconAt(thought, wx, wy) {
 }
 
 function heightFor(lineCount, shownLines) {
-  return shownLines * CARD.line + CARD.padY * 2 - (CARD.line - CARD.fontSize) + (lineCount > CARD.maxLines ? CARD.footer : 0)
+  return shownLines * CARD.line + CARD.padY * 2 - (CARD.line - CARD.fontSize) + CARD.footer
 }
 
 /**
@@ -347,8 +353,8 @@ function separate(thoughts, dt) {
 }
 
 /**
- * Sets who pulls whom from the worker's centered similarities: `links` holds [i, j, similarity] with i, j indexing `embedded`.
- * Replaced wholesale after each clustering pass, so the layout and the clusters always agree.
+ * Sets who pulls whom gently from centered similarities: `links` holds [i, j, similarity] with i, j indexing `embedded`.
+ * Pairs the checker rejected are left out before this is called. Replaced wholesale whenever the board changes.
  */
 export function setNeighbors(embedded, links) {
   for (const t of embedded) t.neighbors = []
@@ -361,7 +367,19 @@ export function setNeighbors(embedded, links) {
 }
 
 export function unlinkNeighbors(thought, thoughts) {
-  for (const other of thoughts) other.neighbors = other.neighbors.filter((n) => n.thought !== thought)
+  for (const other of thoughts) {
+    other.neighbors = other.neighbors.filter((n) => n.thought !== thought)
+    other.linked = other.linked.filter((n) => n.thought !== thought)
+  }
+}
+
+/** Sets the strong pulls: `links` holds { a, b, grade } between thoughts the checker linked (or tentative ones, grade 1). */
+export function setLinked(thoughts, links) {
+  for (const t of thoughts) t.linked = []
+  for (const { a, b, grade } of links) {
+    a.linked.push({ thought: b, grade })
+    b.linked.push({ thought: a, grade })
+  }
 }
 
 export function dotProduct(a, b) {
@@ -373,56 +391,32 @@ export function dotProduct(a, b) {
 function layout(thoughts, dt) {
   for (const t of thoughts) t.forceX = t.forceY = 0
 
-  for (const a of thoughts) {
-    for (const { thought: b, weight } of a.neighbors) {
-      if (a.id > b.id) continue
-      const dx = b.homeX - a.homeX
-      const dy = b.homeY - a.homeY
-      const distance = Math.hypot(dx, dy) || 1
-      const rest = (a.w + b.w) / 2 + CARD.gap * 2
-      if (distance <= rest) continue
-      const f = (LAYOUT.pull * weight * (distance - rest)) / distance
-      a.forceX += dx * f
-      a.forceY += dy * f
-      b.forceX -= dx * f
-      b.forceY -= dy * f
-    }
-  }
-
-  const middles = new Map()
-  for (const t of thoughts) {
-    if (!t.cluster) continue
-    const m = middles.get(t.cluster) ?? { x: 0, y: 0, n: 0 }
-    m.x += t.homeX
-    m.y += t.homeY
-    m.n++
-    middles.set(t.cluster, m)
-  }
-  /** A cluster gathers only thoughts outside its resting room, which grows with the cluster, so a settled cluster is still. */
-  for (const t of thoughts) {
-    const m = t.cluster && middles.get(t.cluster)
-    if (!m) continue
-    const dx = m.x / m.n - t.homeX
-    const dy = m.y / m.n - t.homeY
+  const pull = (a, b, strength) => {
+    const dx = b.homeX - a.homeX
+    const dy = b.homeY - a.homeY
     const distance = Math.hypot(dx, dy) || 1
-    const room = LAYOUT.gatherRoom * Math.sqrt(m.n)
-    if (distance <= room) continue
-    const f = (LAYOUT.gather * (distance - room)) / distance
-    t.forceX += dx * f
-    t.forceY += dy * f
+    const rest = (a.w + b.w) / 2 + CARD.gap * 2
+    if (distance <= rest) return
+    const f = (strength * (distance - rest)) / distance
+    a.forceX += dx * f
+    a.forceY += dy * f
+    b.forceX -= dx * f
+    b.forceY -= dy * f
+  }
+  for (const a of thoughts) {
+    for (const { thought: b, weight } of a.neighbors) if (a.id < b.id) pull(a, b, LAYOUT.pull * weight)
+    for (const { thought: b, grade } of a.linked) if (a.id < b.id) pull(a, b, LAYOUT.linkPull[grade] ?? LAYOUT.linkPull[1])
   }
 
   for (let i = 0; i < thoughts.length; i++) {
     const a = thoughts[i]
-    if (!a.cluster) continue
     for (let j = i + 1; j < thoughts.length; j++) {
       const b = thoughts[j]
-      if (!b.cluster || b.cluster === a.cluster) continue
       const dx = b.homeX - a.homeX
       const dy = b.homeY - a.homeY
       const distance = Math.hypot(dx, dy) || 1
-      if (distance >= LAYOUT.islandRadius) continue
-      const f = (LAYOUT.islandPush * (LAYOUT.islandRadius - distance)) / distance
+      if (distance >= LAYOUT.pushRadius) continue
+      const f = (LAYOUT.push * (LAYOUT.pushRadius - distance)) / distance
       a.forceX -= dx * f
       a.forceY -= dy * f
       b.forceX += dx * f

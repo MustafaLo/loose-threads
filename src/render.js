@@ -1,14 +1,16 @@
 import { CARD, EXPAND_ICON, expandIconCenter, expandedHeight, isTruncated, lineCenterY, lineReveal, lineTop, openness } from "./thoughts.js"
-import { easeInOutCubic, easeOutCubic, smoothstep } from "./motion.js"
+import { smoothstep } from "./motion.js"
 
 const FONT = `${CARD.fontSize}px "JetBrains Mono", monospace`
 const LABEL_FONT = `500 10px "JetBrains Mono", monospace`
+const SMALL_FONT = `9px "JetBrains Mono", monospace`
 const GRID_BASE = 40
 const HALO_RINGS = 4
-/** How long a cluster label takes to crossfade to a new name. */
-const RENAME_FADE_MS = 700
-/** How long a thought's key word stays underlined after embed, and how long its fade at the end takes. */
-const KEY_WORD = { keepMs: 20 * 60 * 1000, fadeMs: 2 * 60 * 1000 }
+/**
+ * A thread's look: the checker's grade sets its kind (clearly related is heavier than loosely related), and its
+ * strength, the share of the board's pairs it is closer than, adds weight within that kind. Widths are screen pixels.
+ */
+const THREAD = { width: { 1: [0.6, 0.8], 2: [1.1, 1.5] }, alpha: { 1: 0.32, 2: 0.5 }, focusAlpha: { 1: 0.7, 2: 0.95 }, tentative: 0.3 }
 const MAX_SPRITE_DENSITY = 12
 const NOTE_FONT = `9px "JetBrains Mono", monospace`
 /**
@@ -19,8 +21,13 @@ const LAST_LINE_FADE = { from: 0.45, floor: 0.08, strips: 14 }
 /** The expand icon is faint until the card is hovered. */
 const ICON_ALPHA = { rest: 0.3, hover: 0.8 }
 
-/** Draws one frame. World things draw under the camera transform; labels and the grid draw in screen pixels so they stay crisp and sized for reading at any zoom. */
-export function render(ctx, { width, height, dpr, camera, pointer, theme, thoughts, clusters, threads, time, focus, effects }) {
+/**
+ * Draws one frame. World things draw under the camera transform; labels and the grid draw in screen pixels so they
+ * stay crisp and sized for reading at any zoom.
+ * `links` are { a, b, grade, strength, tentative, alpha }; `checking` is { from, to: [thoughts], at } for notes whose
+ * links are being checked; `focus` is { id, ids, amount } for the note in focus and its linked notes.
+ */
+export function render(ctx, { width, height, dpr, camera, pointer, theme, thoughts, links, checking, focus, outline, effects, time }) {
   const s = camera.scale
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.globalAlpha = 1
@@ -34,32 +41,136 @@ export function render(ctx, { width, height, dpr, camera, pointer, theme, though
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = "high"
 
-  for (const cluster of clusters) {
-    const progress = easeInOutCubic(Math.min(1, cluster.reveal))
-    const color = theme.clusterInk ? theme.clusters[cluster.color] : theme.ink
-    cluster.outline.draw(ctx, camera, pointer, time, progress, cluster.outlineAlpha * theme.outline * (1 - (focus?.amount ?? 0)), color)
-  }
-
-  for (const thread of threads) thread.draw(ctx, camera, time, theme, "line")
+  if (outline) outline.shape.draw(ctx, camera, pointer, time, outline.progress, outline.alpha * theme.outline, theme.ink)
+  drawChecking(ctx, checking, s, theme, time)
+  drawThreads(ctx, links, s, theme, focus)
   effects?.draw(ctx, camera, theme, time, "under")
 
   const textAlpha = smoothstep(0.26, 0.5, s)
   ctx.font = FONT
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
-  for (const t of thoughts) drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus)
+  for (const t of thoughts) drawCard(ctx, t, s, dpr, theme, textAlpha, focus)
 
-  for (const thread of threads) thread.draw(ctx, camera, time, theme, "marks")
   effects?.draw(ctx, camera, theme, time, "over")
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  drawLabels(ctx, clusters, camera, theme, focus)
+  drawLinkLabels(ctx, links, checking, camera, theme, focus)
 }
 
-/** While explaining, cards outside the selection dim, and the selection's unused words are veiled with the card's own fill. */
-function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
+/** A gentle bow, so two threads between nearby notes don't sit on top of each other. */
+function bowed(ctx, a, b) {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const length = Math.hypot(dx, dy) || 1
+  const bow = Math.min(50, length * 0.08)
+  ctx.beginPath()
+  ctx.moveTo(a.x, a.y)
+  ctx.quadraticCurveTo((a.x + b.x) / 2 - (dy / length) * bow, (a.y + b.y) / 2 + (dx / length) * bow, b.x, b.y)
+}
+
+function drawThreads(ctx, links, s, theme, focus) {
+  ctx.strokeStyle = theme.ink
+  for (const l of links) {
+    if (l.alpha <= 0.003) continue
+    const inFocus = focus && (l.a.id === focus.id || l.b.id === focus.id)
+    const rest = l.tentative ? THREAD.tentative : THREAD.alpha[l.grade]
+    const shown = inFocus ? THREAD.focusAlpha[l.grade] : rest * (1 - 0.8 * (focus?.amount ?? 0))
+    ctx.globalAlpha = l.alpha * shown * Math.min(l.a.appear, l.b.appear)
+    const [thin, heavy] = THREAD.width[l.grade]
+    ctx.lineWidth = (thin + (heavy - thin) * l.strength ** 2) / s
+    ctx.setLineDash(l.tentative ? [3 / s, 5 / s] : [])
+    bowed(ctx, l.a, l.b)
+    ctx.stroke()
+  }
+  ctx.setLineDash([])
+}
+
+/** While a note's links are being checked, faint dotted lines run to each candidate, drifting along. */
+function drawChecking(ctx, checking, s, theme, time) {
+  if (!checking?.length) return
+  ctx.strokeStyle = theme.ink
+  ctx.lineWidth = 0.7 / s
+  ctx.setLineDash([2 / s, 6 / s])
+  ctx.lineDashOffset = -time * 24 / s
+  for (const c of checking) {
+    c.to.forEach((other, i) => {
+      const shown = Math.min(1, Math.max(0, (time - c.at - i * 0.03) / 0.3))
+      if (shown <= 0) return
+      ctx.globalAlpha = 0.22 * shown * c.from.appear
+      bowed(ctx, c.from, other)
+      ctx.stroke()
+    })
+  }
+  ctx.setLineDash([])
+  ctx.lineDashOffset = 0
+}
+
+/**
+ * Screen-space words around the focused note: each of its threads gets a small pill with the strength and the kind
+ * ("94 clearly related"); a checked note with nothing linked says so; a note being checked says that.
+ */
+function drawLinkLabels(ctx, links, checking, camera, theme, focus) {
+  ctx.textBaseline = "middle"
+  for (const c of checking ?? []) {
+    ctx.font = SMALL_FONT
+    ctx.textAlign = "left"
+    ctx.fillStyle = theme.ink
+    ctx.globalAlpha = 0.5 * c.from.appear
+    ctx.fillText(`checking ${c.to.length} closest notes…`, camera.toScreenX(c.from.x - c.from.w / 2), camera.toScreenY(c.from.y + c.from.h / 2) + 12)
+  }
+  if (!focus || focus.amount < 0.02) return
+  const own = links.filter((l) => l.a.id === focus.id || l.b.id === focus.id)
+  for (const l of own) {
+    const ax = camera.toScreenX(l.a.x)
+    const ay = camera.toScreenY(l.a.y)
+    const bx = camera.toScreenX(l.b.x)
+    const by = camera.toScreenY(l.b.y)
+    const length = Math.hypot(bx - ax, by - ay) || 1
+    const bow = Math.min(50, (length / camera.scale) * 0.08) * camera.scale * 0.5
+    const mx = (ax + bx) / 2 - ((by - ay) / length) * bow
+    const my = (ay + by) / 2 + ((bx - ax) / length) * bow
+    const number = `${Math.round(l.strength * 100)}`
+    const kind = l.tentative ? "not checked" : l.grade === 2 ? "clearly related" : "loosely related"
+    ctx.font = LABEL_FONT
+    const nw = ctx.measureText(number).width
+    ctx.font = SMALL_FONT
+    const kw = ctx.measureText(kind).width
+    const w = nw + kw + 22
+    const a = focus.amount * l.alpha
+    ctx.globalAlpha = a
+    ctx.fillStyle = theme.bg
+    ctx.beginPath()
+    ctx.roundRect(mx - w / 2, my - 9, w, 18, 9)
+    ctx.fill()
+    ctx.strokeStyle = theme.ink
+    ctx.lineWidth = 0.8
+    ctx.globalAlpha = a * 0.3
+    ctx.stroke()
+    ctx.textAlign = "left"
+    ctx.fillStyle = theme.ink
+    ctx.globalAlpha = a
+    ctx.font = LABEL_FONT
+    ctx.fillText(number, mx - w / 2 + 9, my + 0.5)
+    ctx.font = SMALL_FONT
+    ctx.globalAlpha = a * 0.6
+    ctx.fillText(kind, mx - w / 2 + 13 + nw, my + 0.5)
+  }
+  const f = focus.thought
+  if (!own.length && f && focus.isChecked) {
+    ctx.font = SMALL_FONT
+    ctx.textAlign = "center"
+    ctx.fillStyle = theme.ink
+    ctx.globalAlpha = focus.amount * 0.5
+    ctx.fillText("nothing closely related yet", camera.toScreenX(f.x), camera.toScreenY(f.y + f.h / 2) + 14)
+  }
+  ctx.textAlign = "left"
+}
+
+/** While a note is in focus, cards that aren't it or linked to it dim. */
+function drawCard(ctx, t, s, dpr, theme, textAlpha, focus) {
   const isFocused = focus?.ids.has(t.id)
-  const alpha = t.appear * (focus && !isFocused ? 1 - 0.82 * focus.amount : 1)
+  const alpha = t.appear * (focus && !isFocused ? 1 - 0.8 * focus.amount : 1)
   if (alpha <= 0.01) return
   ctx.save()
   ctx.translate(t.x, t.y)
@@ -91,17 +202,6 @@ function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
   ctx.lineWidth = 1 / s
   ctx.stroke()
 
-  const cluster = t.cluster && clusters.find((c) => c.id === t.cluster)
-  if (cluster && theme.cardMark !== "none") {
-    ctx.globalAlpha = alpha * 0.9
-    ctx.fillStyle = theme.clusters[cluster.color]
-    if (theme.cardMark === "dot") {
-      ctx.beginPath()
-      ctx.arc(x + t.w - 7, y + 7, 2, 0, Math.PI * 2)
-      ctx.fill()
-    } else ctx.fillRect(x, y + 6, 2, t.h - 12)
-  }
-
   const isLong = isTruncated(t)
   if (textAlpha < 1) {
     ctx.fillStyle = theme.ink
@@ -122,24 +222,7 @@ function drawCard(ctx, t, s, dpr, theme, textAlpha, clusters, focus) {
       ctx.fillStyle = theme.ink
       for (const [i, line] of t.lines.entries()) ctx.fillText(line, x + CARD.padX, lineCenterY(t, i))
     }
-    const key = t.keyWord
-    const age = key ? Date.now() - key.at : Infinity
-    const keyReveal = key ? lineReveal(t, key.span.line ?? 0) : 0
-    if (key && age < KEY_WORD.keepMs && keyReveal > 0) {
-      const grow = Math.min(1, age / 500)
-      ctx.globalAlpha = alpha * keyReveal * Math.min(1, (KEY_WORD.keepMs - age) / KEY_WORD.fadeMs)
-      ctx.fillStyle = theme.clusters[key.colorKey] ?? theme.accent
-      ctx.fillRect(key.span.x - (key.span.w / 2) * grow, key.span.y + CARD.fontSize / 2 + 1.5, key.span.w * grow, 1.6)
-    }
-    if (isFocused && focus.amount > 0.01) {
-      ctx.fillStyle = theme.cardFill
-      for (const span of focus.fillers.get(t.id) ?? []) {
-        const reveal = lineReveal(t, span.line ?? 0)
-        if (reveal <= 0) continue
-        ctx.globalAlpha = alpha * 0.72 * focus.amount * reveal
-        ctx.fillRect(span.x - span.w / 2 - 1, span.y - span.h / 2, span.w + 2, span.h)
-      }
-    }
+    drawDate(ctx, t, x, y, s, dpr, theme, alpha * textAlpha)
     if (isLong) drawExpandControls(ctx, t, s, dpr, theme, alpha * textAlpha)
   }
   ctx.restore()
@@ -255,6 +338,39 @@ function drawExpandIcon(ctx, cx, cy, open, color, alpha) {
   }
 }
 
+/** The day a note was written, like "Oct 10" ("Oct 10, 2025" in an earlier year), in the footer's left corner. */
+function drawDate(ctx, t, x, y, s, dpr, theme, alpha) {
+  if (!t.createdAt || alpha <= 0.01) return
+  const sprite = dateSprite(t, s * dpr, theme)
+  const left = x + CARD.padX
+  const middle = y + t.h - EXPAND_ICON.lift
+  ctx.globalAlpha = alpha * 0.45 * theme.text
+  if (sprite) ctx.drawImage(sprite.canvas, left, middle - 6, sprite.canvas.width / sprite.density, sprite.canvas.height / sprite.density)
+  else {
+    ctx.font = NOTE_FONT
+    ctx.fillStyle = theme.ink
+    ctx.fillText(dateText(t), left, middle)
+    ctx.font = FONT
+  }
+}
+
+function dateText(t) {
+  const date = new Date(t.createdAt)
+  const sameYear = date.getFullYear() === new Date().getFullYear()
+  return date.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })
+}
+
+function dateSprite(t, deviceScale, theme) {
+  const text = dateText(t)
+  const w = Math.ceil(text.length * t.charWidth * (9 / CARD.fontSize)) + 2
+  return cachedSprite(t, "dateSprite", deviceScale, theme, w, 12, (sctx) => {
+    sctx.font = NOTE_FONT
+    sctx.textBaseline = "middle"
+    sctx.fillStyle = theme.ink
+    sctx.fillText(text, 0, 6)
+  })
+}
+
 function noteText(t) {
   const hidden = t.lines.length - CARD.maxLines
   return `+${hidden} ${hidden === 1 ? "line" : "lines"}`
@@ -304,37 +420,6 @@ function cachedSprite(t, slot, deviceScale, theme, w, h, paint) {
   paint(sctx)
   t[slot] = { key, canvas, density }
   return t[slot]
-}
-
-function drawLabels(ctx, clusters, camera, theme, focus) {
-  ctx.font = LABEL_FONT
-  if ("letterSpacing" in ctx) ctx.letterSpacing = "1.2px"
-  ctx.textAlign = "center"
-  ctx.textBaseline = "alphabetic"
-  for (const cluster of clusters) {
-    const alpha = cluster.labelAlpha * (focus && cluster.id !== focus.clusterId ? 1 - 0.85 * focus.amount : 1)
-    if (alpha <= 0.01) continue
-    const sx = camera.toScreenX(cluster.labelX)
-    const sy = camera.toScreenY(cluster.labelY) - (1 - alpha) * 6
-    const hot = cluster.hover
-    const color = theme.clusters[cluster.color]
-    const textAlpha = alpha * (theme.label + hot * (1 - theme.label))
-    const swap = cluster.previousName ? Math.min(1, (performance.now() - cluster.renamedAt) / RENAME_FADE_MS) : 1
-    ctx.fillStyle = theme.clusterInk ? color : theme.ink
-    if (swap < 1) {
-      ctx.globalAlpha = textAlpha * (1 - swap)
-      ctx.fillText(cluster.previousName.toUpperCase(), sx + 7, sy + 4 - swap * 5)
-    }
-    const text = cluster.name.toUpperCase()
-    ctx.globalAlpha = textAlpha * swap
-    ctx.fillText(text, sx + 7, sy + 4 + (1 - swap) * 5)
-    const width = ctx.measureText(text).width
-    const oldWidth = swap < 1 ? ctx.measureText(cluster.previousName.toUpperCase()).width : width
-    ctx.globalAlpha = alpha
-    ctx.fillStyle = color
-    ctx.fillRect(sx + 7 - (oldWidth + (width - oldWidth) * swap) / 2 - 12, sy - 3, 6, 6)
-  }
-  if ("letterSpacing" in ctx) ctx.letterSpacing = "0px"
 }
 
 /**

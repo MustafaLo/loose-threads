@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Why are these linked? · Thought Drifts</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=block" rel="stylesheet" />
+    <style>
+      :root {
+        --bg: #07080a;
+        --ink: #e8ecf2;
+        --mint: #4fd1a0;
+        --blue: #5b9dff;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--ink);
+        font: 12px/1.5 "JetBrains Mono", ui-monospace, monospace;
+        overflow: hidden;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      .top {
+        position: fixed;
+        top: 16px;
+        left: 24px;
+        right: 24px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .brand {
+        margin-right: auto;
+        font-size: 10px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        opacity: 0.55;
+      }
+      .divider {
+        width: 1px;
+        height: 18px;
+        background: rgba(232, 236, 242, 0.14);
+        margin: 0 4px;
+      }
+      button {
+        font: inherit;
+        font-size: 11px;
+        color: var(--ink);
+        background: transparent;
+        border: 1px solid rgba(232, 236, 242, 0.16);
+        border-radius: 6px;
+        padding: 5px 10px;
+        cursor: pointer;
+        opacity: 0.7;
+      }
+      button:hover {
+        opacity: 1;
+      }
+      button[aria-pressed="true"] {
+        opacity: 1;
+        border-color: rgba(79, 209, 160, 0.55);
+        color: var(--mint);
+      }
+      .bottom {
+        position: fixed;
+        left: 24px;
+        right: 24px;
+        bottom: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .act {
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        opacity: 0.5;
+      }
+      .caption {
+        min-height: 3.2em;
+        max-width: 820px;
+        font-size: 13px;
+        line-height: 1.6;
+        opacity: 0.88;
+      }
+      .caption b {
+        font-weight: 500;
+        color: var(--mint);
+      }
+      .caption i {
+        font-style: normal;
+        color: var(--blue);
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        pointer-events: auto;
+      }
+      input[type="range"] {
+        flex: 1;
+        accent-color: var(--mint);
+        opacity: 0.6;
+      }
+      .tip {
+        position: fixed;
+        pointer-events: none;
+        background: #0b0d10;
+        border: 1px solid rgba(232, 236, 242, 0.18);
+        border-radius: 6px;
+        padding: 6px 9px;
+        font-size: 11px;
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 0.12s;
+      }
+      textarea.edit {
+        position: fixed;
+        box-sizing: border-box;
+        background: #0b0d10;
+        color: var(--ink);
+        border: 1px solid var(--mint);
+        border-radius: 8px;
+        font: 15px/22px "JetBrains Mono", monospace;
+        padding: 14px 16px 14px 22px;
+        resize: none;
+        outline: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div class="top">
+      <span class="brand">Thought · drifts — why are these linked?</span>
+      <span id="presets"></span>
+      <span class="divider"></span>
+      <button id="phrases" aria-pressed="false" title="Also delete 2–3 word chunks">phrases</button>
+      <button id="sound" aria-pressed="false">sound</button>
+    </div>
+    <div class="bottom">
+      <div class="act" id="act"></div>
+      <div class="caption" id="caption"></div>
+      <div class="controls">
+        <button id="prev" title="Previous act (←)">◀ act</button>
+        <button id="play" title="Play or pause (space)">pause</button>
+        <button id="next" title="Next act (→)">act ▶</button>
+        <input type="range" id="scrub" min="0" max="1000" value="0" />
+        <button id="speed" title="Playback speed">1×</button>
+      </div>
+    </div>
+    <div class="tip" id="tip"></div>
+
+    <script type="module">
+      /**
+       * A demo of explaining a link by deletion: delete one word at a time, embed the shorter thought again, and see
+       * (1) how far the thought's own meaning moves and (2) how much its similarity to the other thought drops.
+       * Every number comes from the app's real model worker and reference centering. Click a card to edit it.
+       */
+      import { REFERENCE } from "../src/meaning/reference.js"
+
+      const PRESETS = [
+        {
+          name: "ai",
+          a: "AI is getting scary fr",
+          b: "Will anyone even use this site? What was the point of making this. AI really eats away at everything",
+        },
+        {
+          name: "morning",
+          a: "Sometimes I feel like I don't have energy in the morning, but the gym is definitely really helpful for that",
+          b: "The L in the morning hasn't been that bad recently, I wonder how big cities in India do the morning commute",
+        },
+        { name: "unrelated", a: "The new ramen place downtown is honestly so good", b: "Need to start journaling again before bed" },
+        { name: "not tired", a: "I'm not tired at all today", b: "I'm so tired today" },
+      ]
+      /** Context for the score: the pair is ranked against every pair of these. */
+      const SAMPLES = [
+        "Need to call mom this weekend",
+        "The deploy failed again because of a flaky test",
+        "Thinking about learning to cook Thai food",
+        "My knees hurt after the long run",
+        "What if cities had more trees on every street",
+        "I should really start saving more money",
+        "Coffee tastes better when someone else makes it",
+        "The new album is so good on repeat",
+        "Booked flights for the trip to Lisbon",
+        "Can't focus at work when the office is loud",
+        "Why does time feel faster as you get older",
+        "Walking the dog at sunset is the best part of my day",
+      ]
+      const ACTS = ["Two thoughts", "What is each thought about?", "What links them?", "Both together", "Moving vs moving apart"]
+      const COLOR = { bg: "#07080a", ink: "#e8ecf2", card: "#0b0d10", mint: "#4fd1a0", blue: "#5b9dff" }
+      const FONT = '15px "JetBrains Mono", monospace'
+      const SMALL = '11px "JetBrains Mono", monospace'
+      const LINE_HEIGHT = 22
+      const PAD = 16
+      /** Pixels the faded copy rises per unit of meaning moved. */
+      const GHOST_RISE = 260
+      const DUR = { intro: 3.4, title: 2.2, about: 1.25, link: 1.6, phrase: 1.9, summary: 7, mapDot: 0.4, mapHold: 5 }
+
+      const canvas = document.getElementById("canvas")
+      const ctx = canvas.getContext("2d")
+      const $ = (id) => document.getElementById(id)
+      const ui = { act: $("act"), caption: $("caption"), play: $("play"), scrub: $("scrub"), speed: $("speed"), tip: $("tip") }
+
+      let W = 0
+      let H = 0
+      let texts = { A: PRESETS[0].a, B: PRESETS[0].b }
+      let cards = {}
+      let barsTop = 0
+      let result
+      let timeline
+      let t = 0
+      let playing = true
+      let speed = 1
+      let phrasesOn = false
+      let progress = { done: 0, total: 0 }
+      let modelStatus = "loading the model…"
+      let editing
+      let runId = 0
+
+      // ——— model ———
+
+      const worker = new Worker(new URL(`../src/meaning/worker.js?v=${Date.now()}`, import.meta.url), { type: "module" })
+      const waiting = new Map()
+      const cache = new Map()
+      let queue = Promise.resolve()
+      let nextId = 0
+      worker.onmessage = ({ data }) => {
+        if (data.type === "embedded") waiting.get(data.id)?.(data.vector), waiting.delete(data.id)
+        if (data.type === "status") {
+          if (data.stage === "downloading") modelStatus = `downloading the model… ${Math.round((data.progress ?? 0) * 100)}%`
+          if (data.stage === "loading") modelStatus = "loading the model…"
+          if (data.stage === "ready") modelStatus = ""
+          if (data.stage === "error") modelStatus = `model error: ${data.message}`
+        }
+      }
+
+      /** The centered, unit-length sentence vector of `text`. Runs one at a time; repeated texts are cached. */
+      function embed(text) {
+        if (cache.has(text)) return cache.get(text)
+        const promise = (queue = queue.then(
+          () =>
+            new Promise((resolve) => {
+              const id = `d${nextId++}`
+              waiting.set(id, (vector) => resolve(centered(vector)))
+              worker.postMessage({ type: "embed", id, text })
+            }),
+        ))
+        cache.set(text, promise)
+        return promise
+      }
+
+      function centered(vector) {
+        const out = new Float32Array(vector.length)
+        let length = 0
+        for (let d = 0; d < vector.length; d++) (out[d] = vector[d] - REFERENCE.sentence[d]), (length += out[d] * out[d])
+        length = Math.sqrt(length) || 1
+        for (let d = 0; d < out.length; d++) out[d] /= length
+        return out
+      }
+
+      const dot = (a, b) => {
+        let s = 0
+        for (let d = 0; d < a.length; d++) s += a[d] * b[d]
+        return s
+      }
+      const splitWords = (text) => text.trim().split(/\s+/).filter(Boolean)
+      const without = (words, i, len = 1) => words.filter((_, j) => j < i || j >= i + len).join(" ")
+      const bare = (word) => word.replace(/^[^\w']+|[^\w']+$/g, "") || word
+      const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+
+      /**
+       * For each word of each thought: `about` = how far the thought moves without it (1 − cosine to the full thought),
+       * `link` = how much the pair's score drops without it (positive holds them together, negative pushes them apart).
+       * For A's words, `mx`/`my` place the shorter A on the towns map: mx = change in the link, my = how far it moved.
+       */
+      async function analyze(textA, textB, withPhrases) {
+        const words = { A: splitWords(textA), B: splitWords(textB) }
+        const chunks = { A: [], B: [] }
+        if (withPhrases)
+          for (const side of ["A", "B"])
+            for (const len of [2, 3]) for (let i = 0; i + len <= words[side].length && words[side].length > len; i++) chunks[side].push({ i, len })
+        const jobs = 2 + words.A.length + words.B.length + chunks.A.length + chunks.B.length + SAMPLES.length
+        progress = { done: 0, total: jobs }
+        const counted = (text) => embed(text).then((v) => (progress.done++, v))
+
+        const full = { A: await counted(textA), B: await counted(textB) }
+        const score = dot(full.A, full.B)
+        const sides = {}
+        for (const side of ["A", "B"]) {
+          const other = side === "A" ? "B" : "A"
+          const measure = async (i, len) => {
+            const v = await counted(without(words[side], i, len))
+            return { v, about: 1 - dot(full[side], v), link: score - dot(v, full[other]) }
+          }
+          const list = []
+          for (let i = 0; i < words[side].length; i++) {
+            const { v, about, link } = await measure(i, 1)
+            list.push({ side, i, len: 1, w: words[side][i], about, link, reduced: score - link, v })
+          }
+          const phrases = []
+          for (const { i, len } of chunks[side]) {
+            const { about, link } = await measure(i, len)
+            const best = Math.max(...list.slice(i, i + len).map((x) => x.link))
+            if (link > 0.08 && link > best + 0.04)
+              phrases.push({ side, i, len, phrase: true, w: words[side].slice(i, i + len).join(" "), about, link, reduced: score - link })
+          }
+          phrases.sort((a, b) => b.link - a.link)
+          sides[side] = { words: list, phrases: phrases.slice(0, 2) }
+        }
+
+        // The towns map plots the two tests against each other: left = the link weakened, up = the meaning moved.
+        for (const item of sides.A.words) (item.mx = -item.link), (item.my = item.about)
+
+        const samples = []
+        for (const text of SAMPLES) samples.push(await counted(text))
+        const pairs = []
+        for (let i = 0; i < samples.length; i++) for (let j = i + 1; j < samples.length; j++) pairs.push(dot(samples[i], samples[j]))
+        const pct = Math.round((100 * pairs.filter((s) => s < score).length) / pairs.length)
+        return { score, pct, pairs: pairs.length, sides }
+      }
+
+      // ——— timeline ———
+
+      function buildTimeline(r) {
+        const steps = []
+        const add = (step) => steps.push(step)
+        add({ act: 0, kind: "intro", dur: DUR.intro })
+        add({ act: 1, kind: "title", dur: DUR.title })
+        for (const side of ["A", "B"]) for (const item of r.sides[side].words) add({ act: 1, kind: "about", side, item, dur: DUR.about })
+        add({ act: 2, kind: "title", dur: DUR.title })
+        for (const side of ["A", "B"]) {
+          for (const item of r.sides[side].words) add({ act: 2, kind: "link", side, item, dur: DUR.link })
+          for (const item of r.sides[side].phrases) add({ act: 2, kind: "link", side, item, dur: DUR.phrase })
+        }
+        add({ act: 3, kind: "summary", dur: DUR.summary })
+        add({ act: 4, kind: "map", dur: 1.2 + r.sides.A.words.length * DUR.mapDot + DUR.mapHold })
+        let at = 0
+        for (const step of steps) {
+          step.start = at
+          at += step.dur
+          if (step.kind === "about") step.item.aboutAt = step.start + step.dur * 0.5
+          if (step.kind === "link") step.item.linkAt = step.start + step.dur * 0.5
+          if (step.kind === "map") r.sides.A.words.forEach((item, k) => (item.mapAt = step.start + 1.2 + k * DUR.mapDot))
+        }
+        const actStarts = ACTS.map((_, k) => steps.find((s) => s.act === k).start)
+        return { steps, total: at, actStarts }
+      }
+
+      const clamp01 = (x) => Math.min(1, Math.max(0, x))
+      const smooth = (a, b, x) => {
+        const k = clamp01((x - a) / (b - a))
+        return k * k * (3 - 2 * k)
+      }
+      /** 0 → 1 → 0 across a deletion step: the word fades out, holds, comes back. */
+      const envelope = (p) => smooth(0.08, 0.36, p) * (1 - smooth(0.74, 0.97, p))
+      const lerp = (a, b, k) => a + (b - a) * k
+
+      function current() {
+        const steps = timeline.steps
+        let k = steps.findIndex((s) => t < s.start + s.dur)
+        if (k < 0) k = steps.length - 1
+        const step = steps[k]
+        const p = clamp01((t - step.start) / step.dur)
+        const e = step.kind === "about" || step.kind === "link" ? envelope(p) : 0
+        return { step, p, e }
+      }
+
+      // ——— layout ———
+
+      function layout() {
+        const dpr = window.devicePixelRatio || 1
+        W = innerWidth
+        H = innerHeight
+        canvas.width = W * dpr
+        canvas.height = H * dpr
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        const width = Math.min(340, Math.max(220, W * 0.3))
+        const top = Math.max(180, H * 0.25)
+        cards.A = layoutCard(texts.A, W * 0.27 - width / 2, top, width)
+        cards.B = layoutCard(texts.B, W * 0.73 - width / 2, top, width)
+        barsTop = Math.max(cards.A.y + cards.A.h, cards.B.y + cards.B.h) + 40
+      }
+
+      function layoutCard(text, x, y, w) {
+        ctx.font = FONT
+        const space = ctx.measureText(" ").width
+        const maxWidth = w - PAD * 2 - 6
+        const words = []
+        let cx = 0
+        let line = 0
+        for (const word of splitWords(text)) {
+          const ww = ctx.measureText(word).width
+          if (cx > 0 && cx + ww > maxWidth) line++, (cx = 0)
+          words.push({ word, x: x + PAD + 6 + cx, y: y + PAD + 15 + line * LINE_HEIGHT, w: ww })
+          cx += ww + space
+        }
+        return { x, y, w, h: PAD * 2 + 20 + line * LINE_HEIGHT, words }
+      }
+
+      // ——— drawing ———
+
+      function draw() {
+        ctx.fillStyle = COLOR.bg
+        ctx.fillRect(0, 0, W, H)
+        drawGrid()
+        if (!timeline) return drawWaiting()
+
+        const { step, p, e } = current()
+        const intro = step.kind === "intro" ? t : 99
+        const cardsIn = smooth(0, 0.7, intro)
+        const lineIn = smooth(0.4, 1.5, intro)
+        const countIn = smooth(0.8, 2.4, intro)
+        const deleting = (step.kind === "about" || step.kind === "link") && step
+        const rise = deleting ? Math.min(step.item.about * GHOST_RISE, cards[step.side].y - 70) * e : 0
+
+        // The link line: from the full cards, or, during a link step, from the faded copy.
+        const isLink = deleting && step.kind === "link"
+        const shown = isLink ? lerp(result.score, step.item.reduced, e) : result.score * countIn
+        const mainAlpha = isLink ? 1 - 0.8 * e : 1
+        const a1 = anchor("A", 0)
+        const b1 = anchor("B", 0)
+        drawLink(a1, b1, result.score, mainAlpha * lineIn)
+        let labelAt = mid(a1, b1)
+        if (isLink) {
+          const a2 = anchor("A", step.side === "A" ? -rise : 0)
+          const b2 = anchor("B", step.side === "B" ? -rise : 0)
+          drawLink(a2, b2, step.item.reduced, e)
+          labelAt = { x: lerp(labelAt.x, mid(a2, b2).x, e), y: lerp(labelAt.y, mid(a2, b2).y, e) }
+        }
+        drawScore(labelAt, shown, lineIn)
+
+        const bars = step.kind === "map" ? 1 - smooth(step.start, step.start + 0.8, t) : 1
+        for (const side of ["A", "B"]) {
+          drawCard(side, { alpha: cardsIn, hide: deleting && deleting.side === side ? deleting.item : undefined, e })
+          if (deleting && deleting.side === side) drawGhost(side, deleting.item, rise, e)
+          drawBars(side, bars * cardsIn, deleting)
+        }
+        if (step.kind === "map") drawMap(smooth(step.start, step.start + 0.8, t))
+        sound(deleting, e, shown)
+      }
+
+      function drawGrid() {
+        ctx.fillStyle = COLOR.ink
+        ctx.globalAlpha = 0.07
+        for (let x = 12; x < W; x += 24) for (let y = 12; y < H; y += 24) ctx.fillRect(x, y, 1, 1)
+        ctx.globalAlpha = 1
+      }
+
+      function drawWaiting() {
+        for (const side of ["A", "B"]) drawCard(side, { alpha: 1, e: 0 })
+        drawLink(anchor("A", 0), anchor("B", 0), 0, 0.5)
+      }
+
+      const anchor = (side, dy) =>
+        side === "A"
+          ? { x: cards.A.x + cards.A.w, y: cards.A.y + cards.A.h / 2 + dy }
+          : { x: cards.B.x, y: cards.B.y + cards.B.h / 2 + dy }
+      const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+      const lineWidth = (score) => 0.6 + Math.max(0, score) * 14
+
+      function drawLink(a, b, score, alpha) {
+        if (alpha <= 0.001) return
+        ctx.save()
+        ctx.strokeStyle = COLOR.mint
+        ctx.globalAlpha = 0.85 * alpha
+        ctx.lineWidth = lineWidth(score)
+        ctx.lineCap = "round"
+        if (score < 0.06) ctx.setLineDash([3, 6])
+        ctx.beginPath()
+        ctx.moveTo(a.x + 10, a.y)
+        ctx.lineTo(b.x - 10, b.y)
+        ctx.stroke()
+        ctx.restore()
+      }
+
+      function drawScore(at, score, alpha) {
+        ctx.save()
+        ctx.globalAlpha = alpha
+        ctx.textAlign = "center"
+        ctx.fillStyle = COLOR.ink
+        ctx.font = '500 14px "JetBrains Mono", monospace'
+        ctx.fillText(score.toFixed(2), at.x, at.y - 30)
+        ctx.font = SMALL
+        const context = `closer than ${result.pct}% of sample pairs`
+        if (ctx.measureText(context).width + 40 < cards.B.x - (cards.A.x + cards.A.w)) {
+          ctx.globalAlpha = alpha * 0.5
+          ctx.fillText(context, at.x, at.y - 14)
+        }
+        ctx.restore()
+      }
+
+      function roundRect(x, y, w, h, r) {
+        ctx.beginPath()
+        ctx.roundRect(x, y, w, h, r)
+      }
+
+      /** A card with its words; once measured, each word carries a faint "about" underline and a "link" highlight. */
+      function drawCard(side, { alpha, hide, e }) {
+        const card = cards[side]
+        ctx.save()
+        ctx.globalAlpha = alpha
+        roundRect(card.x, card.y, card.w, card.h, 8)
+        ctx.fillStyle = COLOR.card
+        ctx.fill()
+        ctx.strokeStyle = COLOR.ink
+        ctx.globalAlpha = alpha * 0.26
+        ctx.lineWidth = 1
+        ctx.stroke()
+        ctx.globalAlpha = alpha
+        ctx.fillStyle = COLOR.mint
+        ctx.fillRect(card.x + 8, card.y + 12, 2, card.h - 24)
+
+        const data = result?.sides[side]
+        const scale = result && scales()
+        ctx.font = FONT
+        card.words.forEach((box, i) => {
+          const item = data?.words[i]
+          if (item) {
+            const linkIn = item.linkAt ? smooth(item.linkAt, item.linkAt + 0.45, t) : 0
+            if (item.link > 0.04 && linkIn) {
+              ctx.globalAlpha = alpha * linkIn * (0.1 + 0.42 * Math.min(1, item.link / scale.link))
+              ctx.fillStyle = COLOR.mint
+              roundRect(box.x - 3, box.y - 15, box.w + 6, 21, 3)
+              ctx.fill()
+            } else if (item.link < -0.03 && linkIn) {
+              ctx.globalAlpha = alpha * linkIn * (0.08 + 0.3 * Math.min(1, -item.link / scale.link))
+              ctx.fillStyle = COLOR.blue
+              roundRect(box.x - 3, box.y - 15, box.w + 6, 21, 3)
+              ctx.fill()
+            }
+            const aboutIn = item.aboutAt ? smooth(item.aboutAt, item.aboutAt + 0.45, t) : 0
+            if (aboutIn) {
+              ctx.globalAlpha = alpha * aboutIn * (0.12 + 0.7 * Math.min(1, item.about / scale.about))
+              ctx.fillStyle = COLOR.ink
+              ctx.fillRect(box.x, box.y + 5, box.w, 1.5)
+            }
+          }
+          const hidden = hide && i >= hide.i && i < hide.i + hide.len
+          ctx.globalAlpha = alpha * 0.82 * (hidden ? 1 - 0.85 * e : 1)
+          ctx.fillStyle = COLOR.ink
+          ctx.fillText(box.word, box.x, box.y)
+        })
+        for (const phrase of data?.phrases ?? []) {
+          const linkIn = phrase.linkAt ? smooth(phrase.linkAt, phrase.linkAt + 0.45, t) : 0
+          if (!linkIn) continue
+          ctx.globalAlpha = alpha * linkIn * 0.8
+          ctx.strokeStyle = COLOR.mint
+          ctx.lineWidth = 1.2
+          for (let i = phrase.i; i < phrase.i + phrase.len; i++) {
+            const box = card.words[i]
+            const next = card.words[i + 1]
+            const end = i + 1 < phrase.i + phrase.len && next.y === box.y ? next.x : box.x + box.w
+            ctx.beginPath()
+            ctx.moveTo(box.x, box.y + 9)
+            ctx.lineTo(end, box.y + 9)
+            ctx.stroke()
+          }
+        }
+        ctx.restore()
+      }
+
+      /** The shorter thought: a faded copy, risen by how far its meaning moved, with the deleted word(s) missing. */
+      function drawGhost(side, item, rise, e) {
+        if (e <= 0.001) return
+        const card = cards[side]
+        ctx.save()
+        ctx.translate(0, -rise)
+        ctx.globalAlpha = 0.6 * e
+        roundRect(card.x, card.y, card.w, card.h, 8)
+        ctx.fillStyle = COLOR.card
+        ctx.fill()
+        ctx.setLineDash([4, 4])
+        ctx.strokeStyle = COLOR.ink
+        ctx.globalAlpha = 0.4 * e
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.font = FONT
+        ctx.fillStyle = COLOR.ink
+        card.words.forEach((box, i) => {
+          if (i >= item.i && i < item.i + item.len) return
+          ctx.globalAlpha = 0.5 * e
+          ctx.fillText(box.word, box.x, box.y)
+        })
+        ctx.globalAlpha = 0.55 * e
+        ctx.font = SMALL
+        ctx.fillText(`without “${bare(item.w)}” · moved ${item.about.toFixed(2)}`, card.x + 4, card.y - 8)
+        ctx.restore()
+      }
+
+      function scales() {
+        const all = [...result.sides.A.words, ...result.sides.B.words]
+        return {
+          about: Math.max(0.05, ...all.map((x) => x.about)),
+          link: Math.max(0.05, ...all.map((x) => Math.abs(x.link))),
+        }
+      }
+
+      /** Per word: how far the thought moved without it (about), and how much the link dropped (link, centered on 0). */
+      function drawBars(side, alpha, deleting) {
+        if (alpha <= 0.001) return
+        const card = cards[side]
+        const words = result.sides[side].words
+        const scale = scales()
+        const room = H - 150 - barsTop
+        const rowH = Math.max(11, Math.min(17, room / (words.length + 1)))
+        const rows = Math.min(words.length, Math.floor(room / rowH) - 1)
+        const x0 = card.x
+        const aboutX = x0 + 104
+        const zero = aboutX + 90 + 64
+        ctx.save()
+        ctx.font = SMALL
+        ctx.fillStyle = COLOR.ink
+        ctx.globalAlpha = alpha * 0.4
+        ctx.fillText("word", x0, barsTop)
+        ctx.fillText("about", aboutX, barsTop)
+        ctx.textAlign = "center"
+        ctx.fillText("link", zero, barsTop)
+        ctx.textAlign = "left"
+        for (let k = 0; k < rows; k++) {
+          const item = words[k]
+          const y = barsTop + (k + 1) * rowH
+          const active = deleting && deleting.side === side && deleting.item === item
+          if (active) {
+            ctx.globalAlpha = alpha * 0.06
+            ctx.fillRect(x0 - 6, y - rowH + 4, zero + 70 - x0, rowH)
+          }
+          ctx.globalAlpha = alpha * (active ? 0.95 : 0.6)
+          ctx.fillStyle = COLOR.ink
+          const label = bare(item.w)
+          ctx.fillText(label.length > 11 ? label.slice(0, 10) + "…" : label, x0, y)
+          const aboutIn = item.aboutAt ? smooth(item.aboutAt - 0.3, item.aboutAt + 0.3, t) : 0
+          ctx.globalAlpha = alpha * 0.55
+          ctx.fillRect(aboutX, y - 6, 80 * Math.min(1, item.about / scale.about) * aboutIn, 4)
+          const linkIn = item.linkAt ? smooth(item.linkAt - 0.3, item.linkAt + 0.3, t) : 0
+          const length = 60 * Math.min(1, Math.abs(item.link) / scale.link) * linkIn
+          ctx.globalAlpha = alpha * 0.2
+          ctx.fillRect(zero, y - 8, 1, 8)
+          ctx.globalAlpha = alpha * 0.8
+          ctx.fillStyle = item.link >= 0 ? COLOR.mint : COLOR.blue
+          ctx.fillRect(item.link >= 0 ? zero : zero - length, y - 6, length, 4)
+        }
+        ctx.restore()
+      }
+
+      /** Each shorter A as a dot: left = the link weakened without that word, up = the thought's meaning moved more. */
+      function drawMap(alpha) {
+        const words = result.sides.A.words
+        const pw = Math.min(560, W - 80)
+        const ph = Math.max(180, Math.min(320, H - 160 - barsTop))
+        const px = W / 2 - pw / 2
+        const py = barsTop - 10
+        const origin = { x: px + pw / 2, y: py + ph - 36 }
+        const maxX = Math.max(0.02, ...words.map((w) => Math.abs(w.mx)))
+        const maxY = Math.max(0.02, ...words.map((w) => w.my))
+        const s = Math.min((pw / 2 - 70) / maxX, (ph - 80) / maxY)
+        ctx.save()
+        ctx.globalAlpha = alpha
+        roundRect(px, py, pw, ph, 10)
+        ctx.fillStyle = COLOR.card
+        ctx.fill()
+        ctx.strokeStyle = COLOR.ink
+        ctx.globalAlpha = alpha * 0.2
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.moveTo(px + 16, origin.y)
+        ctx.lineTo(px + pw - 16, origin.y)
+        ctx.moveTo(origin.x, origin.y)
+        ctx.lineTo(origin.x, py + 18)
+        ctx.stroke()
+        ctx.font = SMALL
+        ctx.fillStyle = COLOR.ink
+        ctx.globalAlpha = alpha * 0.5
+        ctx.textAlign = "right"
+        ctx.fillText("link gets stronger →", px + pw - 16, origin.y + 22)
+        ctx.textAlign = "left"
+        ctx.fillText("← link gets weaker", px + 16, origin.y + 22)
+        ctx.fillText("↑ meaning moved more", origin.x + 8, py + 24)
+        ctx.globalAlpha = alpha
+        ctx.beginPath()
+        ctx.arc(origin.x, origin.y, 4, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillText("A", origin.x + 8, origin.y + 16)
+        for (const item of words) {
+          const k = item.mapAt ? smooth(item.mapAt, item.mapAt + 0.5, t) : 0
+          if (!k) continue
+          const x = origin.x + item.mx * s * k
+          const y = origin.y - item.my * s * k
+          const color = item.link > 0.05 ? COLOR.mint : item.link < -0.03 ? COLOR.blue : COLOR.ink
+          ctx.globalAlpha = alpha * k * 0.25
+          ctx.strokeStyle = color
+          ctx.beginPath()
+          ctx.moveTo(origin.x, origin.y)
+          ctx.lineTo(x, y)
+          ctx.stroke()
+          ctx.globalAlpha = alpha * k
+          ctx.fillStyle = color
+          ctx.beginPath()
+          ctx.arc(x, y, 3.5, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.globalAlpha = alpha * k * 0.8
+          ctx.fillText(bare(item.w), x + 7, y + 4)
+        }
+        ctx.restore()
+      }
+
+      // ——— captions ———
+
+      const q = (items) => items.map((x) => `<b>“${esc(bare(x.w))}”</b>`).join(" and ")
+      const top = (items, key, n, min) => items.filter((x) => x[key] > min).sort((a, b) => b[key] - a[key]).slice(0, n)
+
+      function captionFor(step) {
+        const r = result
+        const f = (x) => x.toFixed(2)
+        if (step.kind === "intro")
+          return `The model reads each thought and turns it into 768 numbers. The line's thickness is how alike those numbers are: <b>${f(r.score)}</b>, closer than ${r.pct}% of ${r.pairs} sample pairs.`
+        if (step.kind === "title" && step.act === 1)
+          return "Delete one word at a time and read the shorter thought again. The faded copy is the thought without that word: the higher it rises, the more that word carried the thought's meaning."
+        if (step.kind === "about") {
+          const it = step.item
+          return `Without <b>“${esc(bare(it.w))}”</b>, ${step.side} moves <b>${f(it.about)}</b> from where it was.${it.about < 0.04 ? " It barely mattered." : ""}`
+        }
+        if (step.kind === "title")
+          return "Same deletions, new question: does the link to the other thought weaken? Now the line runs from the shorter copy to the untouched other thought."
+        if (step.kind === "link") {
+          const it = step.item
+          let s = `Without <b>“${esc(bare(it.w))}”</b>: link ${f(r.score)} → ${f(it.reduced)}.`
+          if (it.link > 0.12) s += " This word holds much of the link."
+          else if (it.link < -0.02) s += " <i>Deleting it brings them closer: it was pulling them apart.</i>"
+          else if (it.about > 0.15) s += ` ${step.side} changed a lot (${f(it.about)}), but not toward the other thought.`
+          else s += " The link barely changes."
+          if (it.phrase) s += " As a phrase, it matters more than its words do alone."
+          return s
+        }
+        if (step.kind === "summary") return summary()
+        return "Each dot is A with one word deleted. Up means A's meaning moved more. Left means the link to B got weaker. A word high up but not far left changed A a lot without touching the link."
+      }
+
+      function summary() {
+        const A = result.sides.A.words
+        const B = result.sides.B.words
+        let s = `A is mostly about ${q(top(A, "about", 2, 0.04)) || "nothing in particular"}. B is mostly about ${q(top(B, "about", 2, 0.04)) || "nothing in particular"}. `
+        const linkA = top(A, "link", 2, 0.05)
+        const linkB = top(B, "link", 2, 0.05)
+        if (linkA.length || linkB.length) s += `They connect through ${q(linkA) || "no single word in A"} ↔ ${q(linkB) || "no single word in B"}.`
+        else s += `No word pulls them together much: they're closer than only ${result.pct}% of sample pairs.`
+        const push = [...A, ...B].filter((x) => x.link < -0.03).sort((a, b) => a.link - b.link)[0]
+        if (push) s += ` <i>“${esc(bare(push.w))}”</i> pulls them apart a little.`
+        return s + "<br><span style='opacity:.5'>Faint underline = what each thought is about. Green = what links them. Blue = what pushes them apart.</span>"
+      }
+
+      let lastCaption = ""
+      let lastAct = ""
+      function updateCaption() {
+        let caption
+        let act
+        if (!timeline) {
+          act = "Reading"
+          caption = modelStatus || `Reading every shorter version with bge-small… ${progress.done}/${progress.total}`
+        } else {
+          const { step } = current()
+          act = `Act ${step.act} · ${ACTS[step.act]}`
+          caption = captionFor(step)
+        }
+        if (caption !== lastCaption) ui.caption.innerHTML = lastCaption = caption
+        if (act !== lastAct) ui.act.textContent = lastAct = act
+      }
+
+      // ——— sound: a soft swell that follows the line ———
+
+      let audio
+      function sound(deleting, e, shown) {
+        if (!audio) return
+        const now = audio.ctx.currentTime
+        const level = playing && deleting ? (deleting.kind === "link" ? 0.05 : 0.03) * e : 0
+        const pitch = deleting?.kind === "link" ? 140 + Math.max(0, shown) * 360 : 196 + (deleting ? deleting.item.about * 240 : 0)
+        audio.gain.gain.setTargetAtTime(level, now, 0.06)
+        audio.osc.frequency.setTargetAtTime(pitch, now, 0.08)
+        audio.osc2.frequency.setTargetAtTime(pitch * 1.5, now, 0.08)
+      }
+      function startAudio() {
+        const ac = new AudioContext()
+        const gain = ac.createGain()
+        gain.gain.value = 0
+        const filter = ac.createBiquadFilter()
+        filter.type = "lowpass"
+        filter.frequency.value = 900
+        const osc = ac.createOscillator()
+        const osc2 = ac.createOscillator()
+        osc.type = "sine"
+        osc2.type = "triangle"
+        const quiet = ac.createGain()
+        quiet.gain.value = 0.3
+        osc.connect(filter)
+        osc2.connect(quiet).connect(filter)
+        filter.connect(gain).connect(ac.destination)
+        osc.start()
+        osc2.start()
+        audio = { ctx: ac, gain, osc, osc2 }
+      }
+
+      // ——— running ———
+
+      async function run() {
+        const id = ++runId
+        timeline = undefined
+        result = undefined
+        t = 0
+        layout()
+        const r = await analyze(texts.A, texts.B, phrasesOn)
+        if (id !== runId) return
+        result = r
+        timeline = buildTimeline(r)
+        setPlaying(true)
+      }
+
+      function setPlaying(on) {
+        playing = on
+        if (timeline && on && t >= timeline.total) t = 0
+        ui.play.textContent = on ? "pause" : "play"
+      }
+
+      function seekAct(delta) {
+        if (!timeline) return
+        const { step } = current()
+        let act = step.act
+        if (delta < 0 && t - timeline.actStarts[act] < 1) act--
+        if (delta > 0) act++
+        act = Math.max(0, Math.min(ACTS.length - 1, act))
+        t = timeline.actStarts[act] + 0.01
+      }
+
+      let last = performance.now()
+      function frame(now) {
+        const dt = Math.min(0.05, (now - last) / 1000)
+        last = now
+        if (playing && timeline && !editing) {
+          t = Math.min(timeline.total, t + dt * speed)
+          if (t >= timeline.total) setPlaying(false)
+        }
+        if (timeline && document.activeElement !== ui.scrub) ui.scrub.value = String(Math.round((t / timeline.total) * 1000))
+        draw()
+        updateCaption()
+        requestAnimationFrame(frame)
+      }
+
+      // ——— controls ———
+
+      const presetBox = $("presets")
+      PRESETS.forEach((preset, k) => {
+        const button = document.createElement("button")
+        button.textContent = preset.name
+        button.setAttribute("aria-pressed", String(k === 0))
+        button.style.marginLeft = "6px"
+        button.onclick = () => {
+          for (const b of presetBox.children) b.setAttribute("aria-pressed", String(b === button))
+          texts = { A: preset.a, B: preset.b }
+          run()
+        }
+        presetBox.append(button)
+      })
+      $("phrases").onclick = (event) => {
+        phrasesOn = !phrasesOn
+        event.currentTarget.setAttribute("aria-pressed", String(phrasesOn))
+        run()
+      }
+      let soundOn = false
+      $("sound").onclick = (event) => {
+        soundOn = !soundOn
+        if (soundOn && !audio) startAudio()
+        else if (soundOn) audio.ctx.resume()
+        else audio.ctx.suspend()
+        event.currentTarget.setAttribute("aria-pressed", String(soundOn))
+      }
+      ui.play.onclick = () => setPlaying(!playing)
+      $("prev").onclick = () => seekAct(-1)
+      $("next").onclick = () => seekAct(1)
+      ui.scrub.oninput = () => timeline && (t = (Number(ui.scrub.value) / 1000) * timeline.total)
+      ui.speed.onclick = () => {
+        speed = speed === 1 ? 2 : speed === 2 ? 0.5 : 1
+        ui.speed.textContent = `${speed}×`
+      }
+      addEventListener("keydown", (event) => {
+        if (editing) return
+        if (event.key === " ") event.preventDefault(), setPlaying(!playing)
+        if (event.key === "ArrowLeft") seekAct(-1)
+        if (event.key === "ArrowRight") seekAct(1)
+      })
+      addEventListener("resize", layout)
+
+      const hit = (x, y) => {
+        for (const side of ["A", "B"]) {
+          const card = cards[side]
+          if (x < card.x || x > card.x + card.w || y < card.y || y > card.y + card.h) continue
+          const k = card.words.findIndex((b) => x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 16 && y <= b.y + 6)
+          return { side, k }
+        }
+      }
+      canvas.addEventListener("pointermove", (event) => {
+        const h = hit(event.clientX, event.clientY)
+        canvas.style.cursor = h ? "text" : "default"
+        const item = h && h.k >= 0 && result?.sides[h.side].words[h.k]
+        if (!item) return void (ui.tip.style.opacity = "0")
+        ui.tip.innerHTML = `“${esc(bare(item.w))}” · about <b style="color:var(--ink)">${item.about.toFixed(2)}</b> · link ${result.score.toFixed(2)} → ${item.reduced.toFixed(2)}`
+        ui.tip.style.left = `${event.clientX + 14}px`
+        ui.tip.style.top = `${event.clientY + 14}px`
+        ui.tip.style.opacity = "1"
+      })
+      canvas.addEventListener("pointerleave", () => (ui.tip.style.opacity = "0"))
+      canvas.addEventListener("click", (event) => {
+        const h = hit(event.clientX, event.clientY)
+        if (h) edit(h.side)
+      })
+
+      /** Click a card to type a new thought; Enter reads it again, Esc cancels. */
+      function edit(side) {
+        const card = cards[side]
+        const area = document.createElement("textarea")
+        area.className = "edit"
+        area.value = texts[side]
+        Object.assign(area.style, { left: `${card.x}px`, top: `${card.y}px`, width: `${card.w}px`, height: `${Math.max(card.h, 90)}px` })
+        document.body.append(area)
+        area.focus()
+        area.select()
+        editing = area
+        const finish = (commit) => {
+          if (editing !== area) return
+          editing = undefined
+          area.remove()
+          const text = area.value.trim()
+          if (commit && text && text !== texts[side]) {
+            texts = { ...texts, [side]: text }
+            for (const b of presetBox.children) b.setAttribute("aria-pressed", "false")
+            run()
+          }
+        }
+        area.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey) event.preventDefault(), finish(true)
+          if (event.key === "Escape") finish(false)
+        })
+        area.addEventListener("blur", () => finish(true))
+      }
+
+      /** For checking from the console: `demo.seek(12)` jumps to 12 s and draws. */
+      window.demo = {
+        get result() {
+          return result
+        },
+        get timeline() {
+          return timeline
+        },
+        seek(seconds) {
+          t = seconds
+          draw()
+          updateCaption()
+        },
+        pause: () => setPlaying(false),
+      }
+
+      await document.fonts.load(FONT)
+      layout()
+      requestAnimationFrame(frame)
+      run()
+    </script>
+  </body>
+</html>

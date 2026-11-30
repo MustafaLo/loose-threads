@@ -5,7 +5,7 @@ import { clamp, easeInOutCubic, easeOutCubic, mulberry32 } from "./motion.js"
 /**
  * Short animations that show the model at work on a card. All of them draw real data:
  * - reading: when a thought's embedding first arrives. Its tokens get underlines while a sweep recolors them,
- *   then a sample of its 384 numbers streams out in spaced lanes around the card, is absorbed back into it,
+ *   then a sample of its 768 numbers streams out in spaced lanes around the card, is absorbed back into it,
  *   and thin lines reach out to the thoughts it is most similar to.
  * - shimmer: a faint sweep when a thought's vectors are recalculated (after a reload).
  * - puff: a few dots that burst from a card when it is selected.
@@ -22,11 +22,11 @@ const READING = {
   end: 4.5,
 }
 /**
- * The orbit shows every `every`-th of the 384 numbers, so each one shown is real and readable as a number.
+ * The orbit shows every `every`-th of the 768 numbers, so each one shown is real and readable as a number.
  * They stream out one after another into `lanes` (screen pixels outside the card), spaced evenly along each lane
  * so none overlap, and all lanes turn at `speed` radians per second.
  */
-const ORBIT = { every: 6, lanes: [20, 38, 56], speed: 4.2, font: 10 }
+const ORBIT = { every: 12, lanes: [20, 38, 56], speed: 4.2, font: 10 }
 const PUFF = { dots: 12, seconds: 0.55, distance: 26 }
 const SHIMMER_SECONDS = 0.7
 
@@ -87,7 +87,7 @@ export function createEffects() {
 
 /**
  * A thin underline under every token, with a gap between tokens, so a word split into pieces ("try" "outs") shows
- * as a split underline. A sweep recolors the tokens as it passes. Tokens on lines a collapsed card hides are skipped. A [CLS] tag above the card says how many numbers come out.
+ * as a split underline. A sweep recolors the tokens as it passes. Tokens on lines a collapsed card hides are skipped. A tag above the card says how many numbers come out.
  */
 function drawTokens(ctx, camera, theme, e, local) {
   const { thought: t, tokens, vector } = e
@@ -132,11 +132,11 @@ function drawTokens(ctx, camera, theme, e, local) {
   ctx.font = `${9 / s}px "JetBrains Mono", monospace`
   ctx.textAlign = "left"
   ctx.textBaseline = "alphabetic"
-  ctx.fillText(`[CLS] → ${vector.length} numbers`, t.x - t.w / 2, t.y - t.h / 2 - 6 / s)
+  ctx.fillText(`→ ${vector.length} numbers`, t.x - t.w / 2, t.y - t.h / 2 - 6 / s)
 }
 
 /**
- * Every 6th of the thought's real numbers streams out from the card's top-left corner, one after another, and runs
+ * Every 12th of the thought's real numbers streams out from the card's top-left corner, one after another, and runs
  * around the card in three lanes, evenly spaced so none overlap, until the numbers are absorbed back under the card.
  */
 function drawOrbit(ctx, camera, theme, e, local) {

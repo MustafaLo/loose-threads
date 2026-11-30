@@ -38,10 +38,9 @@
        * Dataset text is fetched at build time from the Hugging Face datasets server and never stored in the repo; only the averages are.
        */
       import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js"
-      import { normalize, wordVectors } from "../src/meaning/tokens.js"
-      import { FILLER } from "../src/explain/word-space.js"
+      import { DIMS, MODEL, PREFIX, readThought } from "../src/meaning/model.js"
+      import { FILLER } from "../src/meaning/tokens.js"
 
-      const MODEL = "Xenova/bge-small-en-v1.5"
       const ROWS = "https://datasets-server.huggingface.co/rows"
       const log = (line) => (document.querySelector("#log").textContent += line + "\n")
       env.allowLocalModels = false
@@ -55,13 +54,9 @@
       const sources = { persona, daily, own }
       const sums = {}
       for (const [name, texts] of Object.entries(sources)) {
-        sums[name] = { sentence: new Float64Array(384), word: new Float64Array(384), sentences: 0, words: 0, halves: [new Float64Array(384), new Float64Array(384)] }
+        sums[name] = { sentence: new Float64Array(DIMS), word: new Float64Array(DIMS), sentences: 0, words: 0, halves: [new Float64Array(DIMS), new Float64Array(DIMS)] }
         for (const [i, text] of texts.entries()) {
-          const output = await extract(text, { pooling: "none" })
-          const [, count, size] = output.dims
-          const tokenVector = (k) => output.data.subarray(k * size, (k + 1) * size)
-          const sentence = normalize(Float32Array.from(tokenVector(0)))
-          const { words } = wordVectors(text, extract.tokenizer.tokenize(text), tokenVector, count, size)
+          const { vector: sentence, words } = await readThought(extract, text)
           add(sums[name].sentence, sentence)
           add(sums[name].halves[i % 2], sentence)
           sums[name].sentences++
@@ -76,8 +71,8 @@
 
       const mean = (key, countKey) => {
         const total = Object.values(sums).reduce((n, s) => n + s[countKey], 0)
-        const m = new Float64Array(384)
-        for (const s of Object.values(sums)) for (let k = 0; k < 384; k++) m[k] += s[key][k] / total
+        const m = new Float64Array(DIMS)
+        for (const s of Object.values(sums)) for (let k = 0; k < DIMS; k++) m[k] += s[key][k] / total
         return m
       }
       const sentenceMean = mean("sentence", "sentences")
@@ -94,7 +89,8 @@
       const round = (m) => `[${Array.from(m, (x) => +x.toFixed(6)).join(",")}]`
       const module = `/**
  * Average sentence vector and average word vector of ${totalSentences} short, casual sentences (${totalWords} words),
- * from ${MODEL} (q8, WebAssembly), [CLS] for sentences and averaged word pieces for words, filler words left out.
+ * from ${MODEL} (q8, WebAssembly) with the "${PREFIX.trim()}" prefix: the token mean for sentences and averaged
+ * word pieces for words, filler words left out.
  * Built by tools/build-reference.html on ${new Date().toISOString().slice(0, 10)}; rebuild it if the model or its settings change.
  * Subtracting these removes what every short English text shares, so similarity measures what a thought is about.
  */
