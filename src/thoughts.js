@@ -25,10 +25,29 @@ const SEPARATION_RATE = 5
 /**
  * Force layout, in world units per second. Similar notes pull together gently (`pull`); linked notes pull hard
  * (`linkPull`, by grade), so a note sits with what it is checked to relate to; pairs the checker rejected do not pull at
- * all. Every note pushes nearby notes away (`push` within `pushRadius`) so the board spreads out instead of piling up.
+ * all. Every note pushes nearby notes away (`push` within `pushRadius`), and past that keeps pushing gently, fading
+ * with distance (`farPush`), so unrelated notes spread into open space instead of piling up. Notes that pull on each
+ * other skip the close-range push, so a group can pack together while staying clear of everything else (cards still
+ * never overlap: see the overlap pass in stepThoughts). A pull between two different groups (`groupKey`, set from
+ * groups.js) is weakened to `betweenGroups`, and members of different groups push each other apart over a longer reach
+ * (`groupPush` within `groupRadius`), so groups sit apart as islands instead of fusing into one mass. Forces are kept
+ * small next to `maxSpeed`, so a note settles instead of being driven at full speed by springs that disagree. A slight pull toward the
+ * board's middle (`gravity`) keeps notes with no links from drifting off forever.
  * Speed is capped so moves read as drifting.
  */
-const LAYOUT = { pull: 0.16, linkPull: { 1: 0.5, 2: 0.9 }, push: 0.32, pushRadius: 330, maxSpeed: 70, inertia: 2.5 }
+export const LAYOUT = {
+  pull: 0.06,
+  linkPull: { 1: 0.1, 2: 0.18 },
+  betweenGroups: 0.1,
+  push: 0.03,
+  pushRadius: 500,
+  farPush: 0.0012,
+  groupPush: 0.02,
+  groupRadius: 1200,
+  gravity: 0.002,
+  maxSpeed: 70,
+  inertia: 2.5,
+}
 /** Centered similarity (see meaning/worker.js) below `from` does not pull; at `full` and above it pulls at full strength. */
 export const SIMILARITY = { from: 0.04, full: 0.3 }
 
@@ -397,15 +416,17 @@ function layout(thoughts, dt) {
     const distance = Math.hypot(dx, dy) || 1
     const rest = (a.w + b.w) / 2 + CARD.gap * 2
     if (distance <= rest) return
-    const f = (strength * (distance - rest)) / distance
+    const across = a.groupKey && b.groupKey && a.groupKey !== b.groupKey ? LAYOUT.betweenGroups : 1
+    const f = (strength * across * (distance - rest)) / distance
     a.forceX += dx * f
     a.forceY += dy * f
     b.forceX -= dx * f
     b.forceY -= dy * f
   }
+  const pulling = new Set()
   for (const a of thoughts) {
-    for (const { thought: b, weight } of a.neighbors) if (a.id < b.id) pull(a, b, LAYOUT.pull * weight)
-    for (const { thought: b, grade } of a.linked) if (a.id < b.id) pull(a, b, LAYOUT.linkPull[grade] ?? LAYOUT.linkPull[1])
+    for (const { thought: b, weight } of a.neighbors) if (a.id < b.id) pull(a, b, LAYOUT.pull * weight), pulling.add(`${a.id}-${b.id}`)
+    for (const { thought: b, grade } of a.linked) if (a.id < b.id) pull(a, b, LAYOUT.linkPull[grade] ?? LAYOUT.linkPull[1]), pulling.add(`${a.id}-${b.id}`)
   }
 
   for (let i = 0; i < thoughts.length; i++) {
@@ -415,12 +436,27 @@ function layout(thoughts, dt) {
       const dx = b.homeX - a.homeX
       const dy = b.homeY - a.homeY
       const distance = Math.hypot(dx, dy) || 1
-      if (distance >= LAYOUT.pushRadius) continue
-      const f = (LAYOUT.push * (LAYOUT.pushRadius - distance)) / distance
+      // Near: strong, falling to nothing at pushRadius. Far: a gentle push that fades as 1/distance.
+      const repels = !pulling.has(a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`)
+      const apartGroups = a.groupKey && b.groupKey && a.groupKey !== b.groupKey && distance < LAYOUT.groupRadius ? (LAYOUT.groupPush * (LAYOUT.groupRadius - distance)) / distance : 0
+      const f =
+        apartGroups +
+        (distance < LAYOUT.pushRadius
+          ? ((repels ? LAYOUT.push * (LAYOUT.pushRadius - distance) : 0) + LAYOUT.farPush * LAYOUT.pushRadius) / distance
+          : (LAYOUT.farPush * LAYOUT.pushRadius * LAYOUT.pushRadius) / (distance * distance))
       a.forceX -= dx * f
       a.forceY -= dy * f
       b.forceX += dx * f
       b.forceY += dy * f
+    }
+  }
+
+  if (thoughts.length) {
+    const cx = thoughts.reduce((sum, t) => sum + t.homeX, 0) / thoughts.length
+    const cy = thoughts.reduce((sum, t) => sum + t.homeY, 0) / thoughts.length
+    for (const t of thoughts) {
+      t.forceX -= (t.homeX - cx) * LAYOUT.gravity
+      t.forceY -= (t.homeY - cy) * LAYOUT.gravity
     }
   }
 

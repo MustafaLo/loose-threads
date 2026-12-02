@@ -3,10 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Thought Drifts</title>
+    <title>Loose Threads</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=block" rel="stylesheet" />
+    <link href="./assets/cursors/cursors.css" rel="stylesheet" />
     <style>
       :root {
         --bg: #000;
@@ -24,30 +25,32 @@
         -webkit-font-smoothing: antialiased;
       }
       :root[data-theme="ledger"] {
-        --bg: #f2f1ec;
+        --bg: #e6dde6;
+        --bg-gradient: linear-gradient(90deg, #e9b7ce, #d3f3f1);
         --ink: #111;
         --ink-2: rgb(17 17 17 / 0.68);
         --ink-3: rgb(17 17 17 / 0.45);
         --ink-4: rgb(17 17 17 / 0.24);
         --ink-5: rgb(17 17 17 / 0.1);
-        --hot: #e8402a;
+        --hot: #c2417a;
         color-scheme: light;
       }
       :root[data-theme="lattice"] {
-        --bg: #07080a;
+        --bg: #152636;
+        --bg-gradient: linear-gradient(90deg, #101828, #1f3b4d);
         --ink: #e8ecf2;
         --ink-2: rgb(232 236 242 / 0.64);
         --ink-3: rgb(232 236 242 / 0.4);
         --ink-4: rgb(232 236 242 / 0.22);
         --ink-5: rgb(232 236 242 / 0.1);
-        --hot: #ff3b3b;
+        --hot: #ff7a9a;
       }
       html,
       body {
         margin: 0;
         height: 100%;
         overflow: hidden;
-        background: var(--bg);
+        background: var(--bg-gradient, var(--bg));
         color: var(--ink);
       }
       canvas {
@@ -55,25 +58,16 @@
         inset: 0;
         display: block;
         touch-action: none;
-        cursor: crosshair;
-        &[data-cursor="grab"] {
-          cursor: grab;
-        }
-        &[data-cursor="grabbing"] {
-          cursor: grabbing;
-        }
-        &[data-cursor="pointer"] {
-          cursor: pointer;
-        }
       }
-      button {
+      button,
+      .bar a {
         font: inherit;
+        text-decoration: none;
         color: var(--ink-3);
         background: none;
         border: 1px solid var(--ink-5);
         border-radius: 4px;
         padding: 4px 8px;
-        cursor: pointer;
         transition:
           color 120ms,
           border-color 120ms;
@@ -107,6 +101,10 @@
             stroke-width: 1.75;
             stroke-linecap: round;
             stroke-linejoin: round;
+            &.filled {
+              fill: currentColor;
+              stroke: none;
+            }
           }
         }
         & #sound .off,
@@ -123,41 +121,236 @@
         :root[data-theme="ledger"] & #theme .to-dark {
           display: block;
         }
+        /* An icon whose choices slide out beneath it on hover, keyboard focus, or a click (for touch). */
+        & .flyout {
+          position: relative;
+          & .options {
+            position: absolute;
+            top: 100%;
+            left: 50%;
+            display: flex;
+            gap: 6px;
+            padding-top: 8px;
+            opacity: 0;
+            transform: translate(-50%, -4px);
+            pointer-events: none;
+            transition:
+              opacity 140ms ease-out,
+              transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+            & button {
+              background: var(--bg);
+              font-size: 10px;
+              padding: 3px 7px;
+            }
+          }
+          &:hover .options,
+          &:focus-within .options,
+          &[data-open] .options {
+            opacity: 1;
+            transform: translate(-50%, 0);
+            pointer-events: auto;
+          }
+        }
+        /* Obsidian sync: off is a plain icon (click to pick a vault, no choices); on shows the accent; syncing spins. */
+        & .sync {
+          &[data-state="off"] .options,
+          &[data-state="needs-permission"] .options {
+            display: none;
+          }
+          &[data-state="on"] #sync-button,
+          &[data-state="syncing"] #sync-button {
+            color: var(--hot);
+            border-color: color-mix(in srgb, var(--hot) 45%, transparent);
+          }
+          &[data-state="needs-permission"] #sync-button,
+          &[data-state="error"] #sync-button {
+            color: #d08a1a;
+            border-color: color-mix(in srgb, #d08a1a 55%, transparent);
+          }
+          &[data-state="syncing"] svg {
+            animation: spin 0.9s linear infinite;
+          }
+          &[data-state="unsupported"] {
+            display: none;
+          }
+        }
+        /* The color wheel opens on a click and stays open while you drag; a click elsewhere or Esc closes it. */
+        & .palette {
+          position: relative;
+          & .wheel-pop {
+            position: absolute;
+            top: calc(100% + 8px);
+            left: 50%;
+            padding: 12px 12px 8px;
+            border: 1px solid var(--ink-5);
+            border-radius: 12px;
+            background: var(--bg-gradient, var(--bg));
+            box-shadow: 0 3px 12px rgb(0 0 0 / 0.1);
+            opacity: 0;
+            transform: translate(-50%, -4px) scale(0.98);
+            transform-origin: 50% 0;
+            pointer-events: none;
+            transition:
+              opacity 140ms ease-out,
+              transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+          }
+          &[data-open] .wheel-pop {
+            opacity: 1;
+            transform: translate(-50%, 0);
+            pointer-events: auto;
+          }
+          & .wheel {
+            position: relative;
+            width: 132px;
+            height: 132px;
+            touch-action: none;
+            & canvas,
+            & svg {
+              position: absolute;
+              inset: 0;
+              display: block;
+            }
+            & circle {
+              stroke: var(--ink);
+              stroke-width: 1.5;
+              filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.25));
+            }
+            & circle.right {
+              stroke-dasharray: 2.5 2;
+            }
+          }
+          & .wheel-foot {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 8px;
+            font-size: 10px;
+            color: var(--ink-3);
+            & button {
+              font-size: 10px;
+              padding: 2px 6px;
+            }
+          }
+        }
         & .divider {
           width: 1px;
           height: 16px;
           background: var(--ink-5);
         }
       }
-      .title {
-        position: fixed;
-        top: 20px;
-        left: 20px;
-        color: var(--ink-3);
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        font-size: 10px;
-        pointer-events: none;
-        & b {
-          color: var(--hot);
-          font-weight: 500;
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
         }
+      }
+      .drag-strip {
+        display: none;
+        position: fixed;
+        inset: 0 0 auto;
+        height: 30px;
+        :root[data-desktop] & {
+          display: block;
+        }
+      }
+      /* The website links to the Mac app and the code; the app itself doesn't need to. */
+      :root[data-desktop] .web-only {
+        display: none !important;
+      }
+      :root[data-desktop] .bar {
+        top: 20px;
       }
       .hud {
         position: fixed;
         bottom: 16px;
         left: 20px;
         right: 20px;
-        display: flex;
-        justify-content: space-between;
-        gap: 16px;
+        overflow: hidden;
         color: var(--ink-4);
         font-size: 10px;
         pointer-events: none;
         white-space: nowrap;
         font-variant-numeric: tabular-nums;
+        mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+        & .track {
+          display: inline-flex;
+          animation: ticker var(--ticker-seconds, 60s) linear infinite;
+          & > span {
+            padding-right: 56px;
+          }
+        }
         & [data-warn] {
           color: var(--hot);
+        }
+      }
+      @keyframes ticker {
+        to {
+          transform: translateX(-50%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .hud .track {
+          animation: none;
+        }
+      }
+      /* ⌥K search: boxed and pinned top center, so it never reads as the writing line, which opens at the cursor. */
+      .search {
+        position: fixed;
+        top: 16px;
+        left: 50%;
+        z-index: 3;
+        width: min(440px, calc(100vw - 48px));
+        transform: translateX(-50%);
+        &[hidden] {
+          display: none;
+        }
+        & .search-box {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 9px 12px;
+          border: 1px solid var(--ink-4);
+          border-radius: 10px;
+          background: var(--bg);
+        }
+        & svg {
+          flex: none;
+          width: 14px;
+          height: 14px;
+          fill: none;
+          stroke: var(--ink-3);
+          stroke-width: 2;
+          stroke-linecap: round;
+        }
+        & input {
+          flex: 1;
+          min-width: 0;
+          border: 0;
+          outline: 0;
+          background: transparent;
+          color: var(--ink);
+          caret-color: var(--hot);
+          font: 12px/18px "JetBrains Mono", monospace;
+          &::placeholder {
+            color: var(--ink-4);
+          }
+        }
+        & .count {
+          color: var(--ink-3);
+          font-size: 11px;
+          white-space: nowrap;
+        }
+        & kbd {
+          padding: 0 5px;
+          border: 1px solid var(--ink-4);
+          border-radius: 4px;
+          color: var(--ink-3);
+          font: 10px/16px "JetBrains Mono", monospace;
+        }
+        & .search-hint {
+          margin: 6px 0 0;
+          text-align: center;
+          color: var(--ink-3);
+          font-size: 10px;
         }
       }
       .composer {
@@ -165,7 +358,7 @@
         top: 0;
         left: 0;
         transform-origin: 0 0;
-        will-change: transform;
+        /* No will-change or 3D transform here: WebKit stops repainting the caret's blink in an input on its own GPU layer. */
         & input {
           display: block;
           box-sizing: content-box;
@@ -188,7 +381,6 @@
           height: 1px;
           background: var(--ink-3);
           transform-origin: 0 0;
-          will-change: transform;
         }
         & .ghost {
           position: absolute;
@@ -200,7 +392,6 @@
           pointer-events: none;
           & span {
             display: inline-block;
-            will-change: transform, opacity;
           }
         }
         &[hidden] {
@@ -285,12 +476,45 @@
             color: var(--ink);
           }
         }
+        & .key-check {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          margin: -4px 0 14px;
+          font-size: 11px;
+          color: var(--ink-3);
+          & [data-good] {
+            color: #2f9e6a;
+          }
+          & [data-bad] {
+            color: var(--hot);
+          }
+        }
         & .actions {
           display: flex;
           justify-content: flex-end;
           gap: 8px;
           margin-top: 6px;
+          & .danger {
+            color: var(--hot);
+            border-color: color-mix(in srgb, var(--hot) 45%, transparent);
+          }
         }
+      }
+      /* Editing a group's name in place (main.js renameGroup). */
+      .group-rename {
+        position: fixed;
+        transform: translate(-50%, -50%);
+        width: 220px;
+        padding: 2px 0;
+        border: 0;
+        border-bottom: 1px solid var(--ink-3);
+        outline: none;
+        background: transparent;
+        color: var(--ink);
+        caret-color: var(--hot);
+        font: italic 12px "JetBrains Mono", monospace;
+        text-align: center;
       }
       .toast {
         position: fixed;
@@ -313,16 +537,65 @@
   </head>
   <body>
     <canvas id="board"></canvas>
-    <div class="title">thought <b>·</b> drifts</div>
+    <!-- Desktop app only: the window's title bar is see-through, and this strip moves the window. -->
+    <div class="drag-strip" data-tauri-drag-region></div>
     <div class="bar">
+      <a class="web-only" href="https://github.com/MustafaLo/loose-threads/releases/latest/download/Loose-Threads.dmg" target="_blank" rel="noopener noreferrer" title="Download Loose Threads for Mac">get the mac app</a>
+      <a class="icon web-only" href="https://github.com/MustafaLo/loose-threads" target="_blank" rel="noopener noreferrer" title="Code on GitHub" aria-label="Code on GitHub">
+        <!-- GitHub mark from Simple Icons (https://simpleicons.org, CC0) -->
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="filled"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" /></svg>
+      </a>
+      <span class="divider web-only"></span>
       <button id="links-button" title="How links are checked">links</button>
       <button id="clear">clear</button>
       <span class="divider"></span>
       <!-- Icons from Lucide (https://lucide.dev, ISC license), v1.77.0 -->
+      <div class="flyout sync" id="sync" data-state="off">
+        <button id="sync-button" class="icon" title="Sync to Obsidian" aria-label="Sync to Obsidian">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
+        </button>
+        <div class="options" role="menu">
+          <button data-sync="now" role="menuitem" title="Write any changes now">sync now</button>
+          <button data-sync="folder" role="menuitem" title="Sync into a different vault">change vault</button>
+          <button data-sync="stop" role="menuitem" title="Stop syncing; notes already written stay">stop</button>
+        </div>
+      </div>
+      <div class="flyout" id="export">
+        <button id="export-button" class="icon" title="Export" aria-label="Export" aria-haspopup="true" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></svg>
+        </button>
+        <div class="options" role="menu">
+          <button data-export="csv" role="menuitem" title="Every thought as a CSV. In Notion, Import → CSV makes it a database">csv</button>
+          <button data-export="json" role="menuitem" title="A backup of the whole board, to import here or in the other app">json</button>
+          <button data-export="import" role="menuitem" title="Replace this board with a .json backup">import</button>
+        </div>
+      </div>
       <button id="sound" class="icon" title="Mute sounds" aria-label="Mute sounds">
         <svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></svg>
         <svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z" /><path d="m16.5 14.5 5-5" /><path d="m16.5 9.5 5 5" /></svg>
       </button>
+      <div class="palette" id="palette">
+        <button id="palette-button" class="icon" title="Background colors" aria-label="Background colors" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" /><circle cx="13.5" cy="6.5" r=".5" fill="currentColor" /><circle cx="17.5" cy="10.5" r=".5" fill="currentColor" /><circle cx="6.5" cy="12.5" r=".5" fill="currentColor" /><circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></svg>
+        </button>
+        <div class="wheel-pop" role="dialog" aria-label="Background gradient">
+          <div class="wheel">
+            <canvas aria-hidden="true"></canvas>
+            <svg aria-hidden="true">
+              <defs>
+                <linearGradient id="wheel-line" gradientUnits="userSpaceOnUse"><stop offset="0" /><stop offset="1" /></linearGradient>
+              </defs>
+              <line stroke="url(#wheel-line)" stroke-width="4" stroke-linecap="round" />
+              <circle r="7" class="left" />
+              <circle r="7" class="right" />
+            </svg>
+          </div>
+          <div class="wheel-foot">
+            <span>solid left · dashed right</span>
+            <button type="button" data-reset>reset</button>
+          </div>
+        </div>
+      </div>
       <button id="theme" class="icon" title="Switch to light mode" aria-label="Switch to light mode">
         <svg class="to-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></svg>
         <svg class="to-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></svg>
@@ -342,6 +615,7 @@
         <div class="providers" role="radiogroup" aria-label="Checker">
           <label><input type="radio" name="checker" value="groq" checked /> Groq</label>
           <label><input type="radio" name="checker" value="cohere" /> Cohere</label>
+          <label><input type="radio" name="checker" value="gemini" /> Gemini</label>
           <label><input type="radio" name="checker" value="off" /> Off</label>
         </div>
         <div id="key-row">
@@ -350,6 +624,10 @@
             <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="paste your key" />
           </label>
           <p class="hint">No key yet? <a id="key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Get one from Groq ↗</a></p>
+          <div class="key-check">
+            <button type="button" id="key-test">test key</button>
+            <span id="key-status" role="status"></span>
+          </div>
         </div>
         <p class="hint">Off: links come from meaning alone and show as dotted, unchecked threads.</p>
         <div class="actions">
@@ -358,6 +636,25 @@
         </div>
       </form>
     </dialog>
+    <dialog id="confirm">
+      <form method="dialog">
+        <h2></h2>
+        <p></p>
+        <div class="actions">
+          <button value="cancel">cancel</button>
+          <button value="yes" class="danger"></button>
+        </div>
+      </form>
+    </dialog>
+    <div class="search" id="search" hidden>
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+        <input id="search-input" type="text" aria-label="search your thoughts" placeholder="search your thoughts" autocomplete="off" spellcheck="false" maxlength="120" />
+        <span class="count" id="search-count" role="status"></span>
+        <kbd>esc</kbd>
+      </div>
+      <p class="search-hint">by meaning and words · enter to zoom to them</p>
+    </div>
     <div class="composer" id="composer" hidden>
       <input id="composer-input" type="text" aria-label="what are you thinking?" autocomplete="off" spellcheck="false" maxlength="600" />
       <span class="ghost" id="composer-ghost" aria-hidden="true"></span>
@@ -368,7 +665,7 @@
         <h2>How it works</h2>
         <section>
           <h3>Thinking</h3>
-          <p>Click anywhere and type a thought; press Enter to post it. Every thought is turned into numbers that capture its meaning, right in your browser.</p>
+          <p>Click anywhere, or press N, and type a thought; press Enter to post it. In the desktop app, ⌥Space opens a quick-entry box from anywhere. Every thought is turned into numbers that capture its meaning, right in your browser.</p>
         </section>
         <section>
           <h3>Threads</h3>
@@ -380,20 +677,23 @@
         <section>
           <h3>Focus</h3>
           <p>
-            Hover a thought to see its threads, or click it to zoom in. Each thread shows how close the two are: "94" means closer than 94% of the
-            pairs on your board.
+            Hover a thought to see its threads, or click it to zoom in. Each thread says how the two relate: clearly, loosely, or not
+            checked yet. Closer pairs get slightly heavier threads.
           </p>
         </section>
         <section>
           <h3>Controls</h3>
-          <p>Drag a card to move it, drag empty space to pan, scroll to zoom. Esc zooms back out, Delete removes the focused thought, 0 resets the view.</p>
+          <p>Drag a card to move it, drag empty space to pan, scroll to zoom. Esc zooms back out, Delete removes the focused thought, 0 resets the view. ⌥K searches your thoughts by meaning and by words: matches stay bright, the rest fades, and the view zooms to fit them.</p>
         </section>
         <div class="actions"><button value="close">close</button></div>
       </form>
     </dialog>
+    <!-- A ticker: two copies of the same line scroll left forever, so the seam never shows. -->
     <div class="hud">
-      <span id="stats"></span>
-      <span>click to think · click a thought to focus · esc to zoom out · delete removes the focused one · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
+      <div class="track">
+        <span class="stats"></span><span class="hints">click or n to think · ⌥K to search · click a thought to focus · esc to zoom out · delete removes the focused one · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
+        <span class="stats" aria-hidden="true"></span><span class="hints" aria-hidden="true">click or n to think · ⌥K to search · click a thought to focus · esc to zoom out · delete removes the focused one · drag to pan or move · scroll to zoom · 0 reset · ? help</span>
+      </div>
     </div>
     <script type="module" src="./src/main.js"></script>
   </body>

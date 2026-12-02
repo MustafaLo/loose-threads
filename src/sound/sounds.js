@@ -3,7 +3,7 @@ import { panAt, play, loadSample, playSample } from "./engine.js"
 export { isMuted, setMuted } from "./engine.js"
 
 /**
- * Thought Drifts' sounds. Every function takes the screen x the sound comes from, for stereo pan, and is a silent no-op when muted,
+ * Loose Threads' sounds. Every function takes the screen x the sound comes from, for stereo pan, and is a silent no-op when muted,
  * before the first user gesture, or without Web Audio.
  * The hand's actions use two chosen samples; the model at work speaks in faint ticks and short tones. All pitches share one
  * E-major pentatonic scale, envelopes stay short, and levels stay low so frequent sounds never tire the ear.

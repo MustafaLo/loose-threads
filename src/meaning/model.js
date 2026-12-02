@@ -29,3 +29,9 @@ export async function readThought(extract, text) {
   const { words, tokens } = wordVectors(full, extract.tokenizer.tokenize(full), tokenVector, count, size, PREFIX.length)
   return { vector, words, tokens }
 }
+
+/** The sentence vector alone, read the same way as a thought's: what a search query is compared with. */
+export async function readQuery(extract, text) {
+  const output = await extract(PREFIX + text, { pooling: "mean", normalize: true })
+  return new Float32Array(output.data)
+}

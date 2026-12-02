@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- The desktop quick-entry popup (⌥Space). Enter hands the thought to the board (desktop/src-tauri/src/lib.rs submit_capture). -->
+<html lang="en" data-theme="lattice">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>New thought</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link href="./assets/cursors/cursors.css" rel="stylesheet" />
+    <style>
+      :root {
+        --bg: linear-gradient(90deg, #101828, #1f3b4d);
+        --ink: #e8ecf2;
+        --ink-3: rgb(232 236 242 / 0.4);
+        --ink-4: rgb(232 236 242 / 0.22);
+        --ink-5: rgb(232 236 242 / 0.12);
+        --hot: #ff7a9a;
+        color-scheme: dark;
+      }
+      :root[data-theme="ledger"] {
+        --bg: linear-gradient(90deg, #e9b7ce, #d3f3f1);
+        --ink: #111;
+        --ink-3: rgb(17 17 17 / 0.45);
+        --ink-4: rgb(17 17 17 / 0.24);
+        --ink-5: rgb(17 17 17 / 0.12);
+        --hot: #c2417a;
+        color-scheme: light;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        display: grid;
+        place-items: center;
+      }
+      .box {
+        box-sizing: border-box;
+        width: calc(100% - 40px);
+        padding: 16px 18px 12px;
+        border: 1px solid var(--ink-5);
+        border-radius: 10px;
+        background: var(--bg);
+        box-shadow: 0 3px 10px rgb(0 0 0 / 0.12);
+        font: 12px/18px "JetBrains Mono", monospace;
+        color: var(--ink);
+        opacity: 0;
+        transform: translateY(-4px) scale(0.985);
+        transition:
+          opacity 140ms ease-out,
+          transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+        &[data-shown] {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      input {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0 0 6px;
+        border: 0;
+        border-bottom: 1px solid var(--ink-4);
+        outline: none;
+        background: transparent;
+        color: var(--ink);
+        caret-color: var(--hot);
+        font: inherit;
+        font-size: 13px;
+        &::placeholder {
+          color: var(--ink-4);
+        }
+      }
+      .hint {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 8px;
+        font-size: 10px;
+        color: var(--ink-3);
+        letter-spacing: 0.02em;
+        & b {
+          color: var(--hot);
+          font-weight: 500;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Drag the box by anywhere but the text field to move it (data-tauri-drag-region). -->
+    <div class="box" id="box" data-tauri-drag-region>
+      <input id="text" type="text" placeholder="what are you thinking?" aria-label="what are you thinking?" autocomplete="off" spellcheck="false" maxlength="600" />
+      <div class="hint" data-tauri-drag-region><span data-tauri-drag-region>thought <b>·</b> drifts</span><span data-tauri-drag-region>enter to post · esc to close</span></div>
+    </div>
+    <script type="module">
+      const { invoke } = window.__TAURI__.core
+      const box = document.querySelector("#box")
+      const input = document.querySelector("#text")
+
+      /** Same theme as the board: a saved choice (main.js THEME_KEY), else the system setting. */
+      function applyTheme() {
+        let saved
+        try {
+          saved = localStorage.getItem("loose-threads:theme")
+        } catch {}
+        const theme = saved === "lattice" || saved === "ledger" ? saved : matchMedia("(prefers-color-scheme: light)").matches ? "ledger" : "lattice"
+        document.documentElement.dataset.theme = theme
+        // A gradient picked on the board's color wheel (themes.js GRADIENTS_KEY) replaces the theme's default.
+        let custom
+        try {
+          custom = JSON.parse(localStorage.getItem("loose-threads:gradients"))?.[theme]
+        } catch {}
+        if (custom?.length === 2) document.documentElement.style.setProperty("--bg", `linear-gradient(90deg, ${custom[0]}, ${custom[1]})`)
+        else document.documentElement.style.removeProperty("--bg")
+      }
+
+      function opened() {
+        applyTheme()
+        input.value = ""
+        delete box.dataset.shown
+        requestAnimationFrame(() => (box.dataset.shown = ""))
+        input.focus()
+      }
+
+      addEventListener("focus", opened)
+      addEventListener("blur", () => delete box.dataset.shown)
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") invoke("hide_capture")
+        if (e.key !== "Enter" || e.isComposing) return
+        const text = input.value.trim()
+        input.value = ""
+        invoke(text ? "submit_capture" : "hide_capture", text ? { text } : {})
+      })
+    </script>
+  </body>
+</html>

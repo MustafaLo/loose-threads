@@ -12,8 +12,10 @@ export const LINKS = { candidates: 20, perNote: 3, tentativeMin: 0.15, failPause
  * `settings()` returns { checker, key, isOn }. `candidatesFor(id)` returns [{ id, text, sim }] for a note's earlier
  * notes, most similar first, or undefined while it is not ready (not embedded yet).
  * `onChecked(id)` runs after a note's grades arrive; `onProblem(message)` reports something the user should fix.
+ * `onKey(state, detail)` reports what each check said about the key: "ok", "rejected", "limited" (detail: when the pause
+ * ends, ms since 1970) or "failed" (detail: the error). `onCall()` runs as each request to the checker is sent.
  */
-export function createLinks({ settings, candidatesFor, textOf, onChecked, onProblem }) {
+export function createLinks({ settings, candidatesFor, textOf, onChecked, onProblem, onKey, onCall }) {
   const grades = new Map()
   const checked = new Set()
   const queue = []
@@ -23,6 +25,8 @@ export function createLinks({ settings, candidatesFor, textOf, onChecked, onProb
   let timer
 
   return {
+    /** Lets a key that was rejected be tried again (after it's changed, or a test says it works). */
+    forgiveKey: () => (rejectedKey = undefined),
     gradeOf: (a, b) => grades.get(pairKey(a, b)),
     isChecked: (id) => checked.has(id),
     isWaiting: (id) => current === id || queue.includes(id),
@@ -83,6 +87,7 @@ export function createLinks({ settings, candidatesFor, textOf, onChecked, onProb
     current = id
     try {
       if (candidates.length) {
+        onCall()
         const result = await grade(checker, key, textOf(id), candidates.map((c) => c.text))
         candidates.forEach((c, i) => {
           if (result[i] !== null) grades.set(pairKey(id, c.id), result[i])
@@ -90,14 +95,20 @@ export function createLinks({ settings, candidatesFor, textOf, onChecked, onProb
       }
       checked.add(id)
       current = undefined
+      if (candidates.length) onKey("ok")
       onChecked(id)
     } catch (error) {
       current = undefined
       queue.unshift(id)
       if (error.status === 401 || error.status === 403) {
         rejectedKey = key
+        onKey("rejected")
         onProblem("The checker rejected the API key. Check it in the links settings.")
-      } else pausedUntil = Date.now() + (error.retryAfter ? error.retryAfter * 1000 : LINKS.failPauseMs)
+      } else {
+        pausedUntil = Date.now() + (error.retryAfter ? error.retryAfter * 1000 : LINKS.failPauseMs)
+        if (error.status === 429) onKey("limited", pausedUntil)
+        else onKey("failed", error.message)
+      }
       console.warn("link check failed", error)
     }
     timer = setTimeout(pump, CHECKERS[checker].gapMs)

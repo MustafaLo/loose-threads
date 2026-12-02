@@ -1,0 +1,12 @@
+{
+  "name": "loose-threads-desktop",
+  "private": true,
+  "scripts": {
+    "dist": "node build-dist.mjs",
+    "dev": "node build-dist.mjs && tauri dev",
+    "build": "node build-dist.mjs && tauri build --bundles app"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.4"
+  }
+}

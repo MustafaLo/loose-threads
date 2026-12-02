@@ -20,7 +20,7 @@ const SILENCE = 1e-4
 const CUT_SECONDS = 0.012
 /** Samples are decoded at import on an offline context (no gesture needed); buffers play on any context. */
 const DECODE_SAMPLE_RATE = 48000
-const STORAGE_KEY = "thought-drifts:muted"
+const STORAGE_KEY = "loose-threads:muted"
 
 let graph
 let muted = readMuted()
