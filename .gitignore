@@ -3,3 +3,11 @@
 __pycache__/
 .env
 .env.*
+
+# Local working files: old prototypes, eval runs and notes, kept on disk but not published.
+CLAUDE.md
+TODO.md
+eval-comparison.md
+demos/
+tools/eval/
+_site/
