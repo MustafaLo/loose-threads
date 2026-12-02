@@ -1,5 +1,5 @@
 # Builds the Mac app when a version tag (like v0.1.0) is pushed, and attaches it to a GitHub Release as
-# Loose-Threads.dmg, the name the website's download link points to. One universal build runs on Apple Silicon and
+# Loose-Threads.dmg; the website links to the latest release page. One universal build runs on Apple Silicon and
 # Intel Macs. It isn't signed, so the release notes say how to open it the first time.
 name: Mac app
 
