@@ -56,6 +56,7 @@ const themeButton = document.querySelector("#theme")
 const composerLine = document.querySelector("#composer-line")
 const composerGhost = document.querySelector("#composer-ghost")
 const clearButton = document.querySelector("#clear")
+const emptyHint = document.querySelector("#empty")
 
 await Promise.all([document.fonts.load(`${CARD.fontSize}px "JetBrains Mono"`), document.fonts.load(`500 10px "JetBrains Mono"`)]).catch(() => {})
 
@@ -165,7 +166,6 @@ const isReset = new URLSearchParams(location.search).has("reset")
 if (isReset) clearBoard(), history.replaceState(null, "", location.pathname + location.hash)
 const saved = isReset ? undefined : loadBoard()
 if (saved) restore(saved)
-else seed()
 
 resize()
 if (saved?.camera) Object.assign(camera, saved.camera)
@@ -197,9 +197,19 @@ function advance(seconds) {
   }
   draw()
   placeComposer()
+  showEmptyHint()
 }
 
-/** Scatters the first-visit thoughts so you can watch them find each other. */
+/** The example board, on request from the empty board: the starter thoughts, read and checked as if just posted. */
+function loadExample() {
+  seed()
+  for (const t of thoughts) meaning.embed(t.id, t.text)
+  camera.centerOn(0, 0, view.width, view.height, 0.9)
+  refresh()
+  scheduleSave()
+}
+
+/** Scatters the starter thoughts so you can watch them find each other. */
 function seed() {
   const rand = mulberry32(3)
   for (const [i, text] of SEED_THOUGHTS.entries()) {
@@ -467,6 +477,7 @@ function start(now) {
     }
     draw()
     placeComposer()
+    showEmptyHint()
     if (now - windowStart > 500) {
       showStats((frames * 1000) / (now - windowStart), worst)
       frames = 0
@@ -842,6 +853,7 @@ function bindEvents() {
   })
 
   document.querySelector("#help-button").addEventListener("click", () => helpDialog.showModal())
+  emptyHint.querySelector("button").addEventListener("click", loadExample)
   helpDialog.addEventListener("keydown", (e) => e.stopPropagation())
   document.querySelector("#confirm").addEventListener("keydown", (e) => e.stopPropagation())
 
@@ -851,6 +863,12 @@ function bindEvents() {
   bindExportMenu()
   bindSyncMenu()
   bindPalette()
+}
+
+/** An empty board says how to start, until a thought is written (or the writing line is open). */
+function showEmptyHint() {
+  const isEmpty = !thoughts.length && !composerAnchor
+  if (emptyHint.hidden === isEmpty) emptyHint.hidden = !isEmpty
 }
 
 /** ⌥K, from the board or the writing line: whatever is being written is dropped, like any other way out of it. */

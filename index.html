@@ -259,6 +259,37 @@
       :root[data-desktop] .bar {
         top: 20px;
       }
+      /* The empty board's prompt: clicks pass through to the board, except on the example link. */
+      .empty {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        gap: 10px;
+        text-align: center;
+        pointer-events: none;
+        color: var(--ink-3);
+        &[hidden] {
+          display: none;
+        }
+        & p {
+          margin: 0;
+          font-size: 13px;
+          color: var(--ink-2);
+        }
+        & button {
+          pointer-events: auto;
+          justify-self: center;
+          border: 0;
+          padding: 2px 4px;
+          color: var(--ink-3);
+          text-decoration: underline;
+          text-underline-offset: 3px;
+          &:hover {
+            color: var(--ink);
+          }
+        }
+      }
       .hud {
         position: fixed;
         bottom: 16px;
@@ -540,7 +571,6 @@
     <!-- Desktop app only: the window's title bar is see-through, and this strip moves the window. -->
     <div class="drag-strip" data-tauri-drag-region></div>
     <div class="bar">
-      <a class="web-only" href="https://github.com/MustafaLo/loose-threads/releases/latest" target="_blank" rel="noopener noreferrer" title="Download Loose Threads for Mac from GitHub">get the mac app</a>
       <a class="icon web-only" href="https://github.com/MustafaLo/loose-threads" target="_blank" rel="noopener noreferrer" title="Code on GitHub" aria-label="Code on GitHub">
         <!-- GitHub mark from Simple Icons (https://simpleicons.org, CC0) -->
         <svg viewBox="0 0 24 24" aria-hidden="true" class="filled"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" /></svg>
@@ -654,6 +684,10 @@
         <kbd>esc</kbd>
       </div>
       <p class="search-hint">by meaning and words · enter to zoom to them</p>
+    </div>
+    <div class="empty" id="empty" hidden>
+      <p>click anywhere to write a thought</p>
+      <button type="button">or try an example board</button>
     </div>
     <div class="composer" id="composer" hidden>
       <input id="composer-input" type="text" aria-label="what are you thinking?" autocomplete="off" spellcheck="false" maxlength="600" />
